@@ -83,3 +83,31 @@ func (c *Config) IsShared(namespace string) bool {
 	}
 	return false
 }
+
+// ValidLogLevels are the log levels the plugin accepts.
+var ValidLogLevels = []string{"debug", "info", "warn", "error"}
+
+// IsValidLogLevel reports whether the given level is one of ValidLogLevels.
+func IsValidLogLevel(level string) bool {
+	for _, l := range ValidLogLevels {
+		if l == level {
+			return true
+		}
+	}
+	return false
+}
+
+// Validate checks the config for values that can only fail later. A typo in
+// split_method used to surface as an error on every window the host asked for,
+// which is many identical log lines and no split; failing once at startup is
+// the better failure. Empty fields are left alone here because the source
+// constructor fills in the defaults.
+func (c Config) Validate() error {
+	if c.SplitMethod != "" && !IsValidMethod(c.SplitMethod) {
+		return fmt.Errorf("invalid split_method %q; valid methods: %v", c.SplitMethod, ValidMethods)
+	}
+	if c.LogLevel != "" && !IsValidLogLevel(c.LogLevel) {
+		return fmt.Errorf("invalid log_level %q; valid levels: %v", c.LogLevel, ValidLogLevels)
+	}
+	return nil
+}

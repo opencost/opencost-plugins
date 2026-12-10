@@ -18,13 +18,17 @@ type CostRow struct {
 
 // BuildRows turns split results into FOCUS CustomCost rows, one per
 // attributed namespace, with the method and the shared sources in labels.
+//
+// These rows are a re-attribution view of the shared pool, not additional
+// spend. The shared namespaces are still in the allocation data the host
+// ingests, so adding these rows to allocation totals counts the pool twice.
+// Read them as a separate breakdown of the same money.
 func BuildRows(windowStart, windowEnd time.Time, currency, method string,
 	sharedSources map[string]float64, allocs map[string]float64) []CostRow {
 
 	rows := []CostRow{}
 	for ns, amount := range allocs {
-		id := fmt.Sprintf("ocost-splitter-%s-%s-%d",
-			method, ns, windowStart.UTC().Unix())
+		id := DeterministicID(method, ns, windowStart)
 		desc := fmt.Sprintf(
 			"Shared cost (control plane, ingress, monitoring, cross-namespace transfer) split by %s method. Shared pool: %.2f %s.",
 			method, sharedPoolTotal(sharedSources), currency)
@@ -53,6 +57,21 @@ func sharedPoolTotal(sources map[string]float64) float64 {
 		total += v
 	}
 	return total
+}
+
+// ReAttributionMetadata is the envelope metadata every response carries.
+//
+// The rows restate the shared pool as per-namespace shares; they are not
+// additional spend. Summing them with allocation totals double counts the pool,
+// because the shared namespaces are still in the allocation data the host
+// already ingests. These keys say so in a form a consumer can key on instead of
+// assuming, so a dashboard that sums both domains at least fails loudly.
+func ReAttributionMetadata() map[string]string {
+	return map[string]string{
+		"split_rule":          "written and signed",
+		"cost_view":           "re-attribution",
+		"sum_with_allocation": "false",
+	}
 }
 
 // sanitizeLabelKey makes a namespace safe as a label key suffix.

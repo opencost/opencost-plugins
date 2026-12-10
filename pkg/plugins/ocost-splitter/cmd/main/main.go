@@ -37,8 +37,10 @@ type OcostSplitterSource struct {
 }
 
 // NewOcostSplitterSource builds the source from a parsed config with
-// family defaults applied.
-func NewOcostSplitterSource(cfg ocostsplitterplugin.Config) *OcostSplitterSource {
+// family defaults applied. It fails on a config it can never honour: an unknown
+// split method or log level is a typo, and surfacing it once here beats an
+// error on every window the host asks for.
+func NewOcostSplitterSource(cfg ocostsplitterplugin.Config) (*OcostSplitterSource, error) {
 	if cfg.OpencostAPIAddress == "" {
 		cfg.OpencostAPIAddress = "http://opencost.opencost:9003"
 	}
@@ -54,10 +56,16 @@ func NewOcostSplitterSource(cfg ocostsplitterplugin.Config) *OcostSplitterSource
 	if cfg.LogLevel == "" {
 		cfg.LogLevel = "info"
 	}
+	if err := cfg.Validate(); err != nil {
+		return nil, fmt.Errorf("invalid ocost-splitter config: %w", err)
+	}
+	if err := log.SetLogLevel(cfg.LogLevel); err != nil {
+		return nil, fmt.Errorf("invalid ocost-splitter config: %w", err)
+	}
 	return &OcostSplitterSource{
 		Config: cfg,
 		Client: &http.Client{Timeout: 60 * time.Second},
-	}
+	}, nil
 }
 
 // GetCustomCosts implements the CustomCostSource interface. OpenCost calls
@@ -69,7 +77,7 @@ func (s *OcostSplitterSource) GetCustomCosts(req *pb.CustomCostRequest) []*pb.Cu
 	targets, err := opencost.GetWindows(req.Start.AsTime(), req.End.AsTime(), req.Resolution.AsDuration())
 	if err != nil {
 		log.Errorf("error getting windows: %v", err)
-		results = append(results, errorResponse(err))
+		results = append(results, errorResponse(err, ""))
 		return results
 	}
 
@@ -84,7 +92,7 @@ func (s *OcostSplitterSource) GetCustomCosts(req *pb.CustomCostRequest) []*pb.Cu
 }
 
 func (s *OcostSplitterSource) getSplitCostsForWindow(w opencost.Window) *pb.CustomCostResponse {
-	ccResp := boilerplateResponse(w)
+	ccResp := boilerplateResponse(w, s.Config.Currency)
 
 	rows, err := ocostsplitterplugin.FetchAllocations(
 		s.Config.OpencostAPIAddress, *w.Start(), *w.End(), s.Client)
@@ -94,21 +102,23 @@ func (s *OcostSplitterSource) getSplitCostsForWindow(w opencost.Window) *pb.Cust
 		return &ccResp
 	}
 
-	// Split the pool: shared namespaces' totalCost becomes the pool;
-	// remaining namespaces are the targets. Proportional weight is each
-	// namespace's own totalCost - the scheduler-reserved share.
-	pool := 0.0
-	targets := []ocostsplitterplugin.Target{}
-	sources := map[string]float64{}
-	for _, row := range rows {
-		if s.Config.IsShared(row.Namespace) {
-			pool += row.TotalCost
-			sources[row.Namespace] = row.TotalCost
-		} else if row.TotalCost > 0 {
-			targets = append(targets, ocostsplitterplugin.Target{
-				Namespace: row.Namespace,
-				Weight:    row.TotalCost,
-			})
+	// Split the pool: shared namespaces' totalCost becomes the pool, the
+	// remaining namespaces are the targets, and proportional weight is each
+	// namespace's own total cost. That logic lives in the plugin package so a
+	// test can drive the whole path, response shape included.
+	pool, targets, sources, err := ocostsplitterplugin.ComputeSplit(s.Config, rows)
+	if err != nil {
+		ccResp.Errors = append(ccResp.Errors, err.Error())
+		return &ccResp
+	}
+
+	method := s.Config.SplitMethod
+	if method == ocostsplitterplugin.MethodWeighted {
+		for _, tgt := range targets {
+			if tgt.Weight == 0 {
+				log.Warnf("namespace %s has no entry in %s; it will carry no share of the shared pool",
+					tgt.Namespace, s.Config.WeightsFile)
+			}
 		}
 	}
 
@@ -122,28 +132,7 @@ func (s *OcostSplitterSource) getSplitCostsForWindow(w opencost.Window) *pb.Cust
 		return &ccResp
 	}
 
-	// Weighted method: load weights from the agreed file.
-	method := s.Config.SplitMethod
-	weightTargets := targets
-	if method == ocostsplitterplugin.MethodWeighted {
-		weights, err := ocostsplitterplugin.LoadWeights(s.Config.WeightsFile)
-		if err != nil {
-			ccResp.Errors = append(ccResp.Errors, err.Error())
-			return &ccResp
-		}
-		weightTargets = targets
-		for i := range weightTargets {
-			w, found := weights[weightTargets[i].Namespace]
-			if !found || w <= 0 {
-				log.Warnf("no weight for namespace %s; excluding from split", weightTargets[i].Namespace)
-				weightTargets[i].Weight = 0
-				continue
-			}
-			weightTargets[i].Weight = w
-		}
-	}
-
-	allocs, err := ocostsplitterplugin.SplitShared(pool, weightTargets, method)
+	allocs, err := ocostsplitterplugin.SplitShared(pool, targets, method)
 	if err != nil {
 		ccResp.Errors = append(ccResp.Errors, err.Error())
 		return &ccResp
@@ -171,13 +160,16 @@ func (s *OcostSplitterSource) getSplitCostsForWindow(w opencost.Window) *pb.Cust
 	return &ccResp
 }
 
-func boilerplateResponse(w opencost.Window) pb.CustomCostResponse {
+// boilerplateResponse builds the response envelope. currency is the configured
+// billing currency and belongs on the envelope as well as in the description:
+// a EUR deployment whose amounts are labelled USD is a silent reporting error.
+func boilerplateResponse(w opencost.Window, currency string) pb.CustomCostResponse {
 	return pb.CustomCostResponse{
-		Metadata:   map[string]string{"split_rule": "written and signed"},
+		Metadata:   ocostsplitterplugin.ReAttributionMetadata(),
 		CostSource: "finops",
 		Domain:     "ocost-splitter",
 		Version:    "v1",
-		Currency:   "USD",
+		Currency:   currency,
 		Start:      timestamppb.New(*w.Start()),
 		End:        timestamppb.New(*w.End()),
 		Errors:     []string{},
@@ -185,11 +177,12 @@ func boilerplateResponse(w opencost.Window) pb.CustomCostResponse {
 	}
 }
 
-func errorResponse(err error) *pb.CustomCostResponse {
+func errorResponse(err error, currency string) *pb.CustomCostResponse {
 	return &pb.CustomCostResponse{
 		CostSource: "finops",
 		Domain:     "ocost-splitter",
 		Version:    "v1",
+		Currency:   currency,
 		Errors:     []string{err.Error()},
 		Costs:      []*pb.CustomCost{},
 	}
@@ -211,7 +204,10 @@ func main() {
 		log.Fatalf("error parsing config: %v", err)
 	}
 
-	source := NewOcostSplitterSource(cfg)
+	source, err := NewOcostSplitterSource(cfg)
+	if err != nil {
+		log.Fatalf("error building plugin source: %v", err)
+	}
 
 	var pluginMap = map[string]plugin.Plugin{
 		"CustomCostSource": &ocplugin.CustomCostPlugin{Impl: source},

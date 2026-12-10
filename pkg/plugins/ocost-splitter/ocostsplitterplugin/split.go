@@ -29,6 +29,58 @@ type Target struct {
 	Weight    float64
 }
 
+// ComputeSplit derives the shared pool, the split targets and the shared cost
+// sources from one window of allocation rows. The shared pool is the total cost
+// of the configured shared namespaces; the targets are the remaining namespaces
+// that ran work in the window; proportional weight is each namespace's own
+// total cost, which is the share of cluster work it caused.
+//
+// For the weighted method the returned targets carry their configured weights,
+// and a namespace missing from the weights file carries weight zero: it holds
+// no share of the pool. The caller decides whether to say so in a log.
+//
+// This lives in the plugin package rather than in the plugin's main package so
+// that the whole path, response shape included, is testable against a stub. The
+// parsing defect found in review, where every row decoded empty against a real
+// OpenCost and the pool was always zero, was invisible precisely because only
+// the pure split arithmetic was unit tested.
+func ComputeSplit(cfg Config, rows []AllocationRow) (pool float64, targets []Target, sources map[string]float64, err error) {
+	pool = 0.0
+	targets = []Target{}
+	sources = map[string]float64{}
+
+	for _, row := range rows {
+		if cfg.IsShared(row.Namespace) {
+			pool += row.TotalCost
+			sources[row.Namespace] += row.TotalCost
+			continue
+		}
+		if row.TotalCost > 0 {
+			targets = append(targets, Target{
+				Namespace: row.Namespace,
+				Weight:    row.TotalCost,
+			})
+		}
+	}
+
+	if cfg.SplitMethod == MethodWeighted {
+		weights, err := LoadWeights(cfg.WeightsFile)
+		if err != nil {
+			return pool, nil, sources, err
+		}
+		for i := range targets {
+			w, found := weights[targets[i].Namespace]
+			if !found || w <= 0 {
+				targets[i].Weight = 0
+				continue
+			}
+			targets[i].Weight = w
+		}
+	}
+
+	return pool, targets, sources, nil
+}
+
 // SplitShared distributes the shared pool across targets using the selected
 // method. The returned map is namespace -> allocated cost. The sum of the
 // returned values equals pool (within float rounding).
