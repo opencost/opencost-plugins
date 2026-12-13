@@ -1,0 +1,59 @@
+name: Dependency Review
+
+on:
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  dependency-review:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Dependency Review
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          # Fail on new or updated dependencies with known vulnerabilities of
+          # any severity, in any dependency scope.
+          fail-on-severity: low
+          fail-on-scopes: runtime, development, unknown
+          # Apache-2.0 plus the approved licences of the CNCF Allowlist License
+          # Policy (cncf/foundation, policies-guidance/allowed-third-party-license-policy.md).
+          # The policy's Go patent grant has no SPDX ID; golang.org/x modules
+          # are BSD-3-Clause.
+          # TODO(maintainer): confirm this list against the current CNCF policy.
+          allow-licenses: >-
+            Apache-2.0,
+            0BSD,
+            BSD-2-Clause,
+            BSD-2-Clause-FreeBSD,
+            BSD-3-Clause,
+            CDLA-Permissive-2.0,
+            ISC,
+            MIT,
+            MIT-0,
+            OpenSSL,
+            OpenSSL-standalone,
+            PostgreSQL,
+            PSF-2.0,
+            Python-2.0,
+            Python-2.0.1,
+            SSLeay-standalone,
+            Unicode-3.0,
+            UPL-1.0,
+            X11,
+            Zlib
+          # MPL-2.0 modules that the plugins' go.mod files require. The CNCF
+          # licence exceptions list (cncf/foundation, license-exceptions)
+          # records an approved exception for each of them for all CNCF
+          # projects.
+          # TODO(maintainer): confirm these exceptions and keep this list in
+          # step with the plugins' go.mod files.
+          allow-dependencies-licenses: >-
+            pkg:golang/github.com/hashicorp/errwrap,
+            pkg:golang/github.com/hashicorp/go-multierror,
+            pkg:golang/github.com/hashicorp/go-plugin,
+            pkg:golang/github.com/hashicorp/hcl,
+            pkg:golang/github.com/hashicorp/yamux
