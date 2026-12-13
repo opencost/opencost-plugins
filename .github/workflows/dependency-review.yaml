@@ -45,14 +45,14 @@ jobs:
             UPL-1.0,
             X11,
             Zlib
-          # MPL-2.0 modules that the plugins already use. The CNCF licence
-          # exceptions list (cncf/foundation, license-exceptions) records an
-          # approved exception for each of them for all CNCF projects.
+          # MPL-2.0 modules that the plugins' go.mod files require. The CNCF
+          # licence exceptions list (cncf/foundation, license-exceptions)
+          # records an approved exception for each of them for all CNCF
+          # projects.
           # TODO(maintainer): confirm these exceptions and keep this list in
           # step with the plugins' go.mod files.
           allow-dependencies-licenses: >-
             pkg:golang/github.com/hashicorp/errwrap,
-            pkg:golang/github.com/hashicorp/go-cleanhttp,
             pkg:golang/github.com/hashicorp/go-multierror,
             pkg:golang/github.com/hashicorp/go-plugin,
             pkg:golang/github.com/hashicorp/hcl,
