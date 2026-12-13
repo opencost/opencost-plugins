@@ -1,12 +1,8 @@
 # Code owners for opencost-plugins.
 # Syntax: https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners
-#
-# TODO(maintainer): replace @opencost/TODO-maintainers with the GitHub team or
-# users who own these paths. GitHub ignores owners that do not exist or do not
-# have write access to the repository.
 
 # CI workflows, Dependabot and repository configuration
-/.github/** @opencost/TODO-maintainers
+/.github/** @opencost/opencost-plugins-maintainers
 
 # Build, test and release scripts
-/tools/ @opencost/TODO-maintainers
+/tools/ @opencost/opencost-plugins-maintainers
