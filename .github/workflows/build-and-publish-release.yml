@@ -5,10 +5,20 @@ on:
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+'
 
+permissions:
+  contents: read
+
 jobs:
   build-and-publish-plugins:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the GitHub release and upload the plugin binaries
     steps: 
+      - name: Harden the runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
       -  name: checkout
          uses: actions/checkout@v4
          with:
