@@ -35,6 +35,10 @@ jobs:
         run: |
           just build-all-plugins
 
+      - name: Check plugin GODEBUG defaults
+        run: |
+          just check-godebug
+
       - name: Release
         uses: softprops/action-gh-release@v2
         with: 

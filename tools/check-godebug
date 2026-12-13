@@ -1,0 +1,30 @@
+#!/bin/bash
+# Checks the DefaultGODEBUG recorded in each built plugin binary.
+#
+# The `go` line in a module's go.mod sets the GODEBUG defaults compiled into
+# its binaries. A plugin module that declares an old Go version keeps that
+# version's TLS defaults even when built with a current toolchain. This check
+# fails if any binary still has post-quantum key exchange turned off
+# (tlsmlkem=0), which means its go.mod declares a Go version older than 1.24.
+set -euo pipefail
+
+build_dir=${1:-./build}
+
+shopt -s nullglob
+binaries=("$build_dir"/*.ocplugin.*)
+if [ ${#binaries[@]} -eq 0 ]; then
+    echo "no plugin binaries found in $build_dir" >&2
+    exit 1
+fi
+
+fail=0
+for bin in "${binaries[@]}"; do
+    godebug=$(go version -m "$bin" | awk '$1 == "build" && $2 ~ /^DefaultGODEBUG=/ { sub(/^DefaultGODEBUG=/, "", $2); print $2 }')
+    echo "$bin: DefaultGODEBUG=${godebug:-(none)}"
+    if [[ ",$godebug," == *",tlsmlkem=0,"* ]]; then
+        echo "::error::$bin has tlsmlkem=0 in its DefaultGODEBUG. Raise the go line in the plugin's go.mod."
+        fail=1
+    fi
+done
+
+exit $fail

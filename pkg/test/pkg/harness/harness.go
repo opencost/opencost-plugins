@@ -49,13 +49,13 @@ func InvokePlugin(pathToConfig, pathToPluginSrc string, req *pb.CustomCostReques
 	// Connect via RPC
 	rpcClient, err := client.Client()
 	if err != nil {
-		log.Fatalf(err.Error())
+		log.Fatalf("%s", err.Error())
 	}
 
 	// Request the plugin
 	raw, err := rpcClient.Dispense("CustomCostSource")
 	if err != nil {
-		log.Fatalf(err.Error())
+		log.Fatalf("%s", err.Error())
 	}
 
 	src := raw.(ocplugin.CustomCostSource)
