@@ -1,10 +1,17 @@
 version: 2
 updates:
-  # Dependencies listed in go.mod
+  # Dependencies listed in each Go module's go.mod
   - package-ecosystem: "gomod"
-    directory: "/" # Location of package manifests
+    directories:
+      - "/pkg/plugins/*"
+      - "/pkg/common"
+      - "/pkg/test"
     schedule:
       interval: "weekly"
+    # Wait 7 days before proposing a new version. This does not delay
+    # security updates.
+    cooldown:
+      default-days: 7
 
   # Dependencies listed in .github/workflows/*.yml
   - package-ecosystem: "github-actions"

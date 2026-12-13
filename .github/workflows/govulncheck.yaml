@@ -1,0 +1,46 @@
+name: govulncheck
+
+on:
+  pull_request:
+    branches:
+      - main
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  govulncheck:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: 'stable'
+          cache: false
+
+      - name: Install govulncheck
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+
+      # Scans every Go module in the repository (each plugin, pkg/common and
+      # pkg/test), so a new plugin is covered without editing this file.
+      - name: Run govulncheck on every Go module
+        run: |
+          status=0
+          while IFS= read -r -d '' gomod; do
+            dir=$(dirname "$gomod")
+            echo "::group::govulncheck $dir"
+            if ! (cd "$dir" && govulncheck ./...); then
+              echo "::error::govulncheck failed in $dir"
+              status=1
+            fi
+            echo "::endgroup::"
+          done < <(find . -name go.mod -not -path './.git/*' -print0 | sort -z)
+          exit "$status"
