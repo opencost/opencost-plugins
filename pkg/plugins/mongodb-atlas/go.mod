@@ -1,10 +1,13 @@
 module github.com/opencost/opencost-plugins/pkg/plugins/mongodb-atlas
 
-go 1.22.5
+go 1.27.0
+
+toolchain go1.27.5
 
 replace github.com/opencost/opencost-plugins/common => ../../common
 
 require (
+	github.com/hashicorp/go-multierror v1.1.1
 	github.com/hashicorp/go-plugin v1.6.1
 	github.com/icholy/digest v0.1.23
 	github.com/opencost/opencost-plugins/common v0.0.0-00010101000000-000000000000
@@ -27,7 +30,6 @@ require (
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/hashicorp/errwrap v1.0.0 // indirect
 	github.com/hashicorp/go-hclog v1.6.3 // indirect
-	github.com/hashicorp/go-multierror v1.1.1 // indirect
 	github.com/hashicorp/hcl v1.0.0 // indirect
 	github.com/hashicorp/yamux v0.1.1 // indirect
 	github.com/json-iterator/go v1.1.12 // indirect

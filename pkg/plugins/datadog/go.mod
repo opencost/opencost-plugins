@@ -1,12 +1,16 @@
 module github.com/opencost/opencost-plugins/pkg/plugins/datadog
 
-go 1.22.2
+go 1.27.0
+
+toolchain go1.27.5
 
 replace github.com/opencost/opencost-plugins/pkg/common => ../../common
 
 require (
 	github.com/DataDog/datadog-api-client-go/v2 v2.23.0
+	github.com/agnivade/levenshtein v1.2.0
 	github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc
+	github.com/hashicorp/go-multierror v1.1.1
 	github.com/hashicorp/go-plugin v1.6.0
 	github.com/opencost/opencost-plugins/datadog v0.0.0-20240429172518-a50cd1290864
 	github.com/opencost/opencost-plugins/pkg/common v0.0.0-00010101000000-000000000000
@@ -18,7 +22,6 @@ require (
 
 require (
 	github.com/DataDog/zstd v1.5.5 // indirect
-	github.com/agnivade/levenshtein v1.2.0 // indirect
 	github.com/fatih/color v1.16.0 // indirect
 	github.com/fsnotify/fsnotify v1.7.0 // indirect
 	github.com/go-logr/logr v1.4.1 // indirect
@@ -29,7 +32,6 @@ require (
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/hashicorp/errwrap v1.1.0 // indirect
 	github.com/hashicorp/go-hclog v1.6.2 // indirect
-	github.com/hashicorp/go-multierror v1.1.1 // indirect
 	github.com/hashicorp/hcl v1.0.0 // indirect
 	github.com/hashicorp/yamux v0.1.1 // indirect
 	github.com/json-iterator/go v1.1.12 // indirect

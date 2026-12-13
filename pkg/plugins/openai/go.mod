@@ -1,8 +1,8 @@
 module github.com/opencost/opencost-plugins/pkg/plugins/openai
 
-go 1.23
+go 1.27.0
 
-toolchain go1.23.1
+toolchain go1.27.5
 
 replace github.com/opencost/opencost-plugins/pkg/common => ../../common
 

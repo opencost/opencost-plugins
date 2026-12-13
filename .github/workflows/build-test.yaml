@@ -9,6 +9,9 @@ on:
     branches:
       - main
 
+permissions:
+  contents: read
+
 jobs:
   backend:
     runs-on: ubuntu-latest
@@ -45,6 +48,11 @@ jobs:
         name: Build
         run: |
           just build-all-plugins
+
+      - name: Check plugin GODEBUG defaults
+        run: |
+          just check-godebug
+
       - name: get-pr-info
         shell: bash
         env:
