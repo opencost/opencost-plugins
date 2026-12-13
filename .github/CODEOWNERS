@@ -1,0 +1,8 @@
+# Code owners for opencost-plugins.
+# Syntax: https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners
+
+# CI workflows, Dependabot and repository configuration
+/.github/** @opencost/opencost-plugins-maintainers
+
+# Build, test and release scripts
+/tools/ @opencost/opencost-plugins-maintainers
