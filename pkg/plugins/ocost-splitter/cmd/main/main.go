@@ -77,7 +77,7 @@ func (s *OcostSplitterSource) GetCustomCosts(req *pb.CustomCostRequest) []*pb.Cu
 	targets, err := opencost.GetWindows(req.Start.AsTime(), req.End.AsTime(), req.Resolution.AsDuration())
 	if err != nil {
 		log.Errorf("error getting windows: %v", err)
-		results = append(results, errorResponse(err, ""))
+		results = append(results, errorResponse(err, s.Config.Currency))
 		return results
 	}
 

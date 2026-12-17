@@ -1,6 +1,6 @@
 module github.com/opencost/opencost-plugins/pkg/plugins/ocost-splitter
 
-go 1.22.5
+go 1.22.2
 
 replace github.com/opencost/opencost-plugins/pkg/common => ../../common
 
