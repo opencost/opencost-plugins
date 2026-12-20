@@ -35,6 +35,12 @@ jobs:
         run: |
           just build-all-plugins
 
+      - name: Generate checksums
+        working-directory: ./build
+        run: |
+          sha256sum -- * > checksums.txt
+          cat checksums.txt
+
       - name: Release
         uses: softprops/action-gh-release@v2
         with: 
