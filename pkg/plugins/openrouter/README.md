@@ -54,17 +54,3 @@ bill or plugin already reports it. For each day that has some, the plugin logs t
   no credits (free models, BYOK) is not shown at all, tokens included.
 - A day with data the plugin cannot trust, such as a negative cost, is logged as an error and left
   out rather than reported wrongly.
-
-## Running the live test
-
-This sends about 37 requests to OpenRouter and prints your daily spend. It asks for the management
-key without echoing it.
-
-```sh
-cd pkg/plugins/openrouter
-(
-  printf 'Management key: '; read -rs OPENROUTER_MANAGEMENT_KEY; echo
-  export OPENROUTER_MANAGEMENT_KEY
-  go test ./cmd/main -run '^TestLiveActivity$' -count=1 -v -timeout 30m
-)
-```

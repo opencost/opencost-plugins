@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	openrouter "github.com/OpenRouterTeam/go-sdk"
+	"github.com/OpenRouterTeam/go-sdk/models/components"
 	"github.com/hashicorp/go-plugin"
 	commonconfig "github.com/opencost/opencost-plugins/pkg/common/config"
 	openrouterplugin "github.com/opencost/opencost-plugins/pkg/plugins/openrouter/openrouterplugin"
@@ -29,6 +32,7 @@ const (
 	oneDay      = 24 * time.Hour
 	historyDays = 30 // completed UTC days the activity API keeps
 	callTimeout = 5 * time.Minute
+	unknown     = "unknown" // stands in for a name the API left out
 )
 
 type OpenRouterCostSource struct {
@@ -37,9 +41,9 @@ type OpenRouterCostSource struct {
 	callTimeout time.Duration
 }
 
-func newCostSource(managementKey string) *OpenRouterCostSource {
+func newCostSource(managementKey string, opts ...openrouter.SDKOption) *OpenRouterCostSource {
 	return &OpenRouterCostSource{
-		client:      openrouterplugin.NewClient(managementKey),
+		client:      openrouterplugin.NewClient(managementKey, opts...),
 		now:         time.Now,
 		callTimeout: callTimeout,
 	}
@@ -106,7 +110,7 @@ func eligibleDays(start, end, oldest, today time.Time) []time.Time {
 
 // outsideHistory matches the ways the API may answer for the oldest day, which can
 // be just outside what it keeps. An empty response would erase that stored day.
-func outsideHistory(items []openrouterplugin.ActivityItem, err error) bool {
+func outsideHistory(items []components.ActivityItem, err error) bool {
 	if err == nil {
 		return len(items) == 0
 	}
@@ -123,7 +127,7 @@ func statusCode(err error) int {
 	return 0
 }
 
-func buildResponse(day time.Time, items []openrouterplugin.ActivityItem, err error) *pb.CustomCostResponse {
+func buildResponse(day time.Time, items []components.ActivityItem, err error) *pb.CustomCostResponse {
 	resp := &pb.CustomCostResponse{
 		CostSource: "AI",
 		Domain:     "openrouter",
@@ -145,23 +149,39 @@ func buildResponse(day time.Time, items []openrouterplugin.ActivityItem, err err
 	return resp
 }
 
+// named fills in the names the API left out.
+func named(item components.ActivityItem) components.ActivityItem {
+	workspace := unknown
+	if id := item.WorkspaceID; id != nil && *id != "" {
+		workspace = *id
+	}
+	item.WorkspaceID = &workspace
+	item.ProviderName = cmp.Or(item.ProviderName, unknown)
+	item.EndpointID = cmp.Or(item.EndpointID, unknown)
+	// The model first, while an empty permaslug is still empty.
+	item.Model = cmp.Or(item.Model, item.ModelPermaslug, unknown)
+	item.ModelPermaslug = cmp.Or(item.ModelPermaslug, unknown)
+	return item
+}
+
 // buildCosts maps one day's rows. byokUSD covers every row, including those that give no cost.
-func buildCosts(day time.Time, items []openrouterplugin.ActivityItem) (costs []*pb.CustomCost, byokUSD float64) {
+func buildCosts(day time.Time, items []components.ActivityItem) (costs []*pb.CustomCost, byokUSD float64) {
 	date := day.Format(time.DateOnly)
 	provider := "OpenRouter"
 
 	for _, item := range items {
-		byokUSD += item.BYOKUsage
+		byokUSD += item.BYOKUsageInference
 		// OpenCost leaves zero-cost rows out of every query.
 		if item.Usage <= 0 {
 			continue
 		}
+		item = named(item)
 
 		costs = append(costs, &pb.CustomCost{
 			// Rows are unique per date, model and endpoint, and split by workspace.
-			Id: strings.Join([]string{"openrouter", date, item.WorkspaceID, item.EndpointID,
+			Id: strings.Join([]string{"openrouter", date, *item.WorkspaceID, item.EndpointID,
 				item.ProviderName, item.Model, item.ModelPermaslug}, "|"),
-			AccountName:    item.WorkspaceID,
+			AccountName:    *item.WorkspaceID,
 			ResourceType:   "AI Model",
 			ResourceName:   item.Model,
 			ProviderId:     item.ProviderName + "/" + item.ModelPermaslug,
@@ -173,7 +193,7 @@ func buildCosts(day time.Time, items []openrouterplugin.ActivityItem) (costs []*
 			ExtendedAttributes: &pb.CustomCostExtendedAttributes{
 				Provider:     &provider,
 				Publisher:    &item.ProviderName,
-				SubAccountId: &item.WorkspaceID,
+				SubAccountId: item.WorkspaceID,
 				SkuId:        &item.ModelPermaslug,
 			},
 		})

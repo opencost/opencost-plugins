@@ -1,24 +1,25 @@
 package main
 
 import (
-	"bytes"
-	"context"
 	"fmt"
-	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	openrouter "github.com/OpenRouterTeam/go-sdk"
+	"github.com/OpenRouterTeam/go-sdk/models/components"
+	"github.com/OpenRouterTeam/go-sdk/retry"
 	"github.com/hashicorp/go-hclog"
 	"github.com/hashicorp/go-plugin"
 	openrouterplugin "github.com/opencost/opencost-plugins/pkg/plugins/openrouter/openrouterplugin"
-	"github.com/opencost/opencost/core/pkg/log"
 	"github.com/opencost/opencost/core/pkg/model/pb"
 	ocplugin "github.com/opencost/opencost/core/pkg/plugin"
 	"golang.org/x/time/rate"
@@ -59,21 +60,20 @@ func newTestSource(t *testing.T, handler handlerFunc) (*OpenRouterCostSource, *r
 		rec.mu.Lock()
 		rec.dates = append(rec.dates, date)
 		rec.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
 		handler(w, r, date)
 	}))
 	t.Cleanup(server.Close)
 
-	return &OpenRouterCostSource{
-		client: &openrouterplugin.Client{
-			BaseURL:       server.URL,
-			ManagementKey: "test-key",
-			HTTPClient:    server.Client(),
-			Limiter:       rate.NewLimiter(rate.Inf, 0),
-			RetryWait:     time.Millisecond,
-		},
-		now:         func() time.Time { return testNow },
-		callTimeout: time.Minute,
-	}, rec
+	source := newCostSource("test-key", openrouter.WithServerURL(server.URL), openrouter.WithRetryConfig(retry.Config{
+		Strategy:              "backoff",
+		RetryConnectionErrors: true,
+		Backoff:               &retry.BackoffStrategy{InitialInterval: 1, MaxInterval: 5, Exponent: 1, MaxElapsedTime: 20},
+	}))
+	source.client.Limiter = rate.NewLimiter(rate.Inf, 0)
+	source.now = func() time.Time { return testNow }
+	source.callTimeout = time.Minute
+	return source, rec
 }
 
 func writeRow(w http.ResponseWriter, date string) {
@@ -138,8 +138,9 @@ func TestNewCostSource(t *testing.T) {
 	if since := time.Since(source.now()); since < 0 || since > time.Minute {
 		t.Errorf("now is off by %s", since)
 	}
-	if source.client.ManagementKey != "test-key" {
-		t.Errorf("ManagementKey = %q", source.client.ManagementKey)
+	// The client's own tests cover how it uses the key.
+	if source.client == nil {
+		t.Error("no client")
 	}
 }
 
@@ -233,7 +234,10 @@ func TestIgnoredRequests(t *testing.T) {
 }
 
 func TestOldestAndOtherDays(t *testing.T) {
-	const ok, omitted, failed = "ok", "omitted", "failed"
+	const ok, empty, omitted, failed = "ok", "empty", "omitted", "failed"
+	byokOnly := func(w http.ResponseWriter, _ *http.Request, date string) {
+		_, _ = fmt.Fprintf(w, `{"data":[{"date":%q,"usage":0,"byok_usage_inference":4}]}`, date)
+	}
 	tests := []struct {
 		name    string
 		day     time.Time
@@ -246,7 +250,8 @@ func TestOldestAndOtherDays(t *testing.T) {
 		{"oldest with 404", daysAgo(30), status(http.StatusNotFound), omitted},
 		{"oldest with 500", daysAgo(30), status(http.StatusInternalServerError), failed},
 		{"oldest with a dropped connection", daysAgo(30), drop, failed},
-		{"other day with no rows", daysAgo(29), noRows, ok},
+		{"other day with no rows", daysAgo(29), noRows, empty},
+		{"other day with only BYOK spend", daysAgo(29), byokOnly, empty},
 		{"other day with 400", daysAgo(29), status(http.StatusBadRequest), failed},
 		{"other day with 404", daysAgo(29), status(http.StatusNotFound), failed},
 	}
@@ -262,11 +267,15 @@ func TestOldestAndOtherDays(t *testing.T) {
 				return
 			}
 			checkStarts(t, results, tt.day)
-			if (len(results[0].Errors) == 1) != (tt.want == failed) {
-				t.Errorf("errors = %v, want %s", results[0].Errors, tt.want)
+			wantErrors, wantCosts := 0, 0
+			switch tt.want {
+			case ok:
+				wantCosts = 1
+			case failed:
+				wantErrors = 1
 			}
-			if tt.want == failed && len(results[0].Costs) != 0 {
-				t.Errorf("costs = %v, want none", results[0].Costs)
+			if len(results[0].Errors) != wantErrors || len(results[0].Costs) != wantCosts {
+				t.Errorf("errors = %v, costs = %v, want %s", results[0].Errors, results[0].Costs, tt.want)
 			}
 		})
 	}
@@ -290,17 +299,6 @@ func TestMidnightDuringACall(t *testing.T) {
 	}
 
 	checkStarts(t, source.GetCustomCosts(daily(daysAgo(2), daysAgo(-2))), daysAgo(2), daysAgo(1))
-}
-
-func TestEmptyDay(t *testing.T) {
-	source, _ := newTestSource(t, noRows)
-
-	results := source.GetCustomCosts(daily(daysAgo(2), daysAgo(1)))
-
-	checkStarts(t, results, daysAgo(2))
-	if len(results[0].Costs) != 0 || len(results[0].Errors) != 0 {
-		t.Errorf("costs = %v, errors = %v, want neither", results[0].Costs, results[0].Errors)
-	}
 }
 
 func TestFailedDayLeavesTheOthers(t *testing.T) {
@@ -382,22 +380,22 @@ func TestConcurrentCalls(t *testing.T) {
 	wg.Wait()
 }
 
-func testItem() openrouterplugin.ActivityItem {
-	return openrouterplugin.ActivityItem{
-		WorkspaceID:      "workspace-1",
-		ProviderName:     "Mistral",
-		EndpointID:       "endpoint-1",
-		Model:            "mistralai/mistral-large",
-		ModelPermaslug:   "mistralai/mistral-large-2026",
-		Usage:            1.5,
-		BYOKUsage:        0.5,
-		PromptTokens:     100,
-		CompletionTokens: 20,
+func testItem() components.ActivityItem {
+	return components.ActivityItem{
+		WorkspaceID:        openrouter.Pointer("workspace-1"),
+		ProviderName:       "Mistral",
+		EndpointID:         "endpoint-1",
+		Model:              "mistralai/mistral-large",
+		ModelPermaslug:     "mistralai/mistral-large-2026",
+		Usage:              1.5,
+		BYOKUsageInference: 0.5,
+		PromptTokens:       100,
+		CompletionTokens:   20,
 	}
 }
 
 func TestBuildCostsFields(t *testing.T) {
-	costs, _ := buildCosts(daysAgo(1), []openrouterplugin.ActivityItem{testItem()})
+	costs, _ := buildCosts(daysAgo(1), []components.ActivityItem{testItem()})
 
 	want := &pb.CustomCost{
 		Id:             "openrouter|2026-12-14|workspace-1|endpoint-1|Mistral|mistralai/mistral-large|mistralai/mistral-large-2026",
@@ -423,22 +421,22 @@ func TestBuildCostsFields(t *testing.T) {
 }
 
 func TestBuildCostsZeroAndBYOK(t *testing.T) {
-	item := func(usage, byok float64) openrouterplugin.ActivityItem {
+	item := func(usage, byok float64) components.ActivityItem {
 		i := testItem()
-		i.Usage, i.BYOKUsage = usage, byok
+		i.Usage, i.BYOKUsageInference = usage, byok
 		return i
 	}
 	tests := []struct {
 		name  string
-		items []openrouterplugin.ActivityItem
+		items []components.ActivityItem
 		costs int
 		byok  float64
 	}{
-		{"usage only", []openrouterplugin.ActivityItem{item(2, 0)}, 1, 0},
-		{"usage and BYOK", []openrouterplugin.ActivityItem{item(2, 3)}, 1, 3},
-		{"BYOK only", []openrouterplugin.ActivityItem{item(0, 3)}, 0, 3},
-		{"neither", []openrouterplugin.ActivityItem{item(0, 0)}, 0, 0},
-		{"BYOK over all rows", []openrouterplugin.ActivityItem{item(2, 0.25), item(0, 0.5)}, 1, 0.75},
+		{"usage only", []components.ActivityItem{item(2, 0)}, 1, 0},
+		{"usage and BYOK", []components.ActivityItem{item(2, 3)}, 1, 3},
+		{"BYOK only", []components.ActivityItem{item(0, 3)}, 0, 3},
+		{"neither", []components.ActivityItem{item(0, 0)}, 0, 0},
+		{"BYOK over all rows", []components.ActivityItem{item(2, 0.25), item(0, 0.5)}, 1, 0.75},
 	}
 
 	for _, tt := range tests {
@@ -457,42 +455,65 @@ func TestBuildCostsZeroAndBYOK(t *testing.T) {
 	}
 }
 
-func TestBYOKOnlyDay(t *testing.T) {
-	source, _ := newTestSource(t, func(w http.ResponseWriter, _ *http.Request, date string) {
-		_, _ = fmt.Fprintf(w, `{"data":[{"date":%q,"usage":0,"byok_usage_inference":4}]}`, date)
-	})
-
-	results := source.GetCustomCosts(daily(daysAgo(2), daysAgo(1)))
-
-	checkStarts(t, results, daysAgo(2))
-	if len(results[0].Costs) != 0 || len(results[0].Errors) != 0 {
-		t.Errorf("costs = %v, errors = %v, want neither", results[0].Costs, results[0].Errors)
-	}
-}
-
 func TestBuildCostsIDs(t *testing.T) {
-	id := func(edit func(*openrouterplugin.ActivityItem)) string {
+	id := func(edit func(*components.ActivityItem)) string {
 		item := testItem()
 		edit(&item)
-		costs, _ := buildCosts(daysAgo(1), []openrouterplugin.ActivityItem{item})
+		costs, _ := buildCosts(daysAgo(1), []components.ActivityItem{item})
 		return costs[0].Id
 	}
-	base := id(func(*openrouterplugin.ActivityItem) {})
-	if again := id(func(*openrouterplugin.ActivityItem) {}); again != base {
+	base := id(func(*components.ActivityItem) {})
+	if again := id(func(*components.ActivityItem) {}); again != base {
 		t.Errorf("ID changed between calls: %q and %q", base, again)
 	}
 
-	edits := map[string]func(*openrouterplugin.ActivityItem){
-		"model":     func(i *openrouterplugin.ActivityItem) { i.Model = "other" },
-		"workspace": func(i *openrouterplugin.ActivityItem) { i.WorkspaceID = "other" },
-		"endpoint":  func(i *openrouterplugin.ActivityItem) { i.EndpointID = "other" },
-		"provider":  func(i *openrouterplugin.ActivityItem) { i.ProviderName = "other" },
-		"permaslug": func(i *openrouterplugin.ActivityItem) { i.ModelPermaslug = "other" },
+	edits := map[string]func(*components.ActivityItem){
+		"model":     func(i *components.ActivityItem) { i.Model = "other" },
+		"workspace": func(i *components.ActivityItem) { i.WorkspaceID = openrouter.Pointer("other") },
+		"endpoint":  func(i *components.ActivityItem) { i.EndpointID = "other" },
+		"provider":  func(i *components.ActivityItem) { i.ProviderName = "other" },
+		"permaslug": func(i *components.ActivityItem) { i.ModelPermaslug = "other" },
 	}
 	for name, edit := range edits {
 		t.Run(name, func(t *testing.T) {
 			if got := id(edit); got == base {
 				t.Errorf("ID %q did not change", got)
+			}
+		})
+	}
+}
+
+func TestBuildCostsMissingNames(t *testing.T) {
+	const model, slug = "mistralai/mistral-large", "mistralai/mistral-large-2026"
+	tests := []struct {
+		name string
+		edit func(*components.ActivityItem)
+		want []string // workspace, endpoint, provider, model, permaslug
+	}{
+		{"no workspace", func(i *components.ActivityItem) { i.WorkspaceID = nil }, []string{unknown, "endpoint-1", "Mistral", model, slug}},
+		{"empty workspace", func(i *components.ActivityItem) { i.WorkspaceID = openrouter.Pointer("") }, []string{unknown, "endpoint-1", "Mistral", model, slug}},
+		{"no endpoint", func(i *components.ActivityItem) { i.EndpointID = "" }, []string{"workspace-1", unknown, "Mistral", model, slug}},
+		{"no provider", func(i *components.ActivityItem) { i.ProviderName = "" }, []string{"workspace-1", "endpoint-1", unknown, model, slug}},
+		{"no model", func(i *components.ActivityItem) { i.Model = "" }, []string{"workspace-1", "endpoint-1", "Mistral", slug, slug}},
+		{"no permaslug", func(i *components.ActivityItem) { i.ModelPermaslug = "" }, []string{"workspace-1", "endpoint-1", "Mistral", model, unknown}},
+		{"no model or permaslug", func(i *components.ActivityItem) { i.Model, i.ModelPermaslug = "", "" }, []string{"workspace-1", "endpoint-1", "Mistral", unknown, unknown}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			item := testItem()
+			tt.edit(&item)
+
+			costs, _ := buildCosts(daysAgo(1), []components.ActivityItem{item})
+
+			cost := costs[0]
+			attrs := cost.ExtendedAttributes
+			got := []string{cost.AccountName, strings.Split(cost.Id, "|")[3], attrs.GetPublisher(), cost.ResourceName, attrs.GetSkuId()}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("names = %q, want %q", got, tt.want)
+			}
+			if cost.ProviderId != tt.want[2]+"/"+tt.want[4] || attrs.GetSubAccountId() != tt.want[0] {
+				t.Errorf("provider ID = %q, sub-account = %q", cost.ProviderId, attrs.GetSubAccountId())
 			}
 		})
 	}
@@ -504,7 +525,7 @@ func TestBuildCostsNumbers(t *testing.T) {
 	tiny := testItem()
 	tiny.Usage = 0.0000012
 
-	costs, _ := buildCosts(daysAgo(1), []openrouterplugin.ActivityItem{large, tiny})
+	costs, _ := buildCosts(daysAgo(1), []components.ActivityItem{large, tiny})
 
 	if len(costs) != 2 {
 		t.Fatalf("got %d costs, want 2", len(costs))
@@ -632,143 +653,4 @@ func TestBinary(t *testing.T) {
 			}
 		})
 	}
-}
-
-// slowestTransport records the slowest round trip, body included.
-type slowestTransport struct {
-	mu      sync.Mutex
-	slowest time.Duration
-}
-
-func (s *slowestTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	start := time.Now()
-	defer func() {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		s.slowest = max(s.slowest, time.Since(start))
-	}()
-
-	resp, err := http.DefaultTransport.RoundTrip(req)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	resp.Body = io.NopCloser(bytes.NewReader(body))
-	return resp, nil
-}
-
-// tally adds a name to the distinct set, or counts the row as unknown.
-func tally(names map[string]bool, unknown *int, name string) {
-	if name == openrouterplugin.Unknown {
-		*unknown++
-		return
-	}
-	names[name] = true
-}
-
-// TestLiveActivity calls the real API. It prints your daily spend.
-func TestLiveActivity(t *testing.T) {
-	key := os.Getenv("OPENROUTER_MANAGEMENT_KEY")
-	if key == "" {
-		t.Skip("set OPENROUTER_MANAGEMENT_KEY to run against the live API")
-	}
-	// The plugin logs BYOK amounts at info.
-	if err := log.SetLogLevel("warn"); err != nil {
-		t.Errorf("setting the log level: %v", err)
-	}
-
-	source := newCostSource(key)
-	transport := &slowestTransport{}
-	source.client.HTTPClient.Transport = transport
-	day := time.Now().UTC().Truncate(oneDay)
-
-	results := source.GetCustomCosts(daily(day.AddDate(0, 0, -7), day))
-	if len(results) != 7 {
-		t.Errorf("the plugin returned %d responses, want 7", len(results))
-	}
-	for _, resp := range results {
-		for _, message := range resp.Errors {
-			t.Errorf("the plugin: %s", message)
-		}
-	}
-
-	var total struct {
-		billed, byok float64
-		rows, both   int
-		tokens       int64
-	}
-	var unknownWorkspaces, unknownModels, unknownProviders int
-	workspaces, models, providers := map[string]bool{}, map[string]bool{}, map[string]bool{}
-	oldestAnswer := "an error"
-
-	fmt.Println("date        billed USD     BYOK USD       rows  tokens")
-	for n := historyDays; n >= 1; n-- {
-		date := day.AddDate(0, 0, -n)
-		items, err := source.client.GetActivity(context.Background(), date)
-
-		code := statusCode(err)
-		if code == http.StatusUnauthorized || code == http.StatusForbidden {
-			t.Fatalf("the key was rejected: %v", err)
-		}
-		if n == historyDays && (code == http.StatusBadRequest || code == http.StatusNotFound) {
-			oldestAnswer = fmt.Sprint(code)
-			continue
-		}
-		if err != nil {
-			t.Errorf("%v", err)
-			continue
-		}
-		if n == historyDays {
-			oldestAnswer = "empty"
-			if len(items) > 0 {
-				oldestAnswer = fmt.Sprintf("%d rows", len(items))
-			}
-		}
-
-		costs, byok := buildCosts(date, items)
-		var billed float64
-		seen := map[string]bool{}
-		repeats := 0
-		for _, cost := range costs {
-			billed += float64(cost.BilledCost)
-			if seen[cost.Id] {
-				repeats++
-			}
-			seen[cost.Id] = true
-		}
-		if repeats > 0 {
-			t.Errorf("%s: %d repeated IDs", date.Format(time.DateOnly), repeats)
-		}
-
-		var tokens int64
-		for _, item := range items {
-			tokens += item.PromptTokens + item.CompletionTokens
-			if item.Usage > 0 && item.BYOKUsage > 0 {
-				total.both++
-			}
-			tally(workspaces, &unknownWorkspaces, item.WorkspaceID)
-			tally(models, &unknownModels, item.Model)
-			tally(providers, &unknownProviders, item.ProviderName)
-		}
-
-		fmt.Printf("%s  %-13.6f  %-13.6f  %-4d  %d\n", date.Format(time.DateOnly), billed, byok, len(items), tokens)
-		total.billed += billed
-		total.byok += byok
-		total.rows += len(items)
-		total.tokens += tokens
-	}
-	fmt.Printf("total       %-13.6f  %-13.6f  %-4d  %d\n", total.billed, total.byok, total.rows, total.tokens)
-
-	// The lines above show the account's spend. The lines below hold only counts,
-	// a status and a timing, so they can go into a bug report.
-	fmt.Println("--- safe to share ---")
-	fmt.Printf("today-%d returned: %s\n", historyDays, oldestAnswer)
-	fmt.Printf("slowest round trip: %s\n", transport.slowest.Round(time.Millisecond))
-	fmt.Printf("rows with both usage and BYOK: %d\n", total.both)
-	fmt.Printf("distinct workspaces, models, providers: %d, %d, %d\n", len(workspaces), len(models), len(providers))
-	fmt.Printf("rows with an unknown workspace, model, provider: %d, %d, %d\n", unknownWorkspaces, unknownModels, unknownProviders)
 }

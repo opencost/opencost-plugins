@@ -1,42 +1,59 @@
 package openrouterplugin
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"slices"
 	"strings"
 	"time"
 
-	"github.com/opencost/opencost/core/pkg/log"
+	openrouter "github.com/OpenRouterTeam/go-sdk"
+	"github.com/OpenRouterTeam/go-sdk/models/components"
+	"github.com/OpenRouterTeam/go-sdk/models/operations"
+	"github.com/OpenRouterTeam/go-sdk/models/sdkerrors"
+	"github.com/OpenRouterTeam/go-sdk/retry"
 	"golang.org/x/time/rate"
 )
 
-const (
-	maxAttempts     = 3
-	maxMessageRunes = 200
+const maxMessageRunes = 200
+
+// The waits are short because OpenCost calls its plugins one after another, with
+// no deadline: about five quick failures over 20s, or two attempts if requests hang.
+var (
+	defaultHTTPClient = httpClient{&http.Client{Timeout: 10 * time.Second}}
+	defaultRetries    = retry.Config{
+		Strategy:              "backoff",
+		RetryConnectionErrors: true,
+		Backoff: &retry.BackoffStrategy{ // milliseconds
+			InitialInterval: 2000, MaxInterval: 10000, Exponent: 1, MaxElapsedTime: 15000,
+		},
+	}
 )
 
 // Client reads the OpenRouter activity API.
 type Client struct {
-	BaseURL       string
-	ManagementKey string
-	HTTPClient    *http.Client
-	Limiter       *rate.Limiter
-	RetryWait     time.Duration // doubles after every retry
+	Limiter *rate.Limiter
+	sdk     *openrouter.OpenRouter
 }
 
-// NewClient returns a Client for openrouter.ai. The waits are short because
-// OpenCost calls its plugins one after another, with no deadline.
-func NewClient(managementKey string) *Client {
+// NewClient returns a Client for openrouter.ai. opts override its settings.
+func NewClient(managementKey string, opts ...openrouter.SDKOption) *Client {
+	defaults := []openrouter.SDKOption{
+		// Left unset, the SDK fills it in during each call: a data race between calls.
+		openrouter.WithServer(openrouter.ServerProduction),
+		openrouter.WithSecurity(managementKey),
+		openrouter.WithClient(defaultHTTPClient),
+		openrouter.WithRetryConfig(defaultRetries),
+	}
 	return &Client{
-		BaseURL:       "https://openrouter.ai/api/v1",
-		ManagementKey: managementKey,
-		HTTPClient:    &http.Client{Timeout: 10 * time.Second},
-		Limiter:       rate.NewLimiter(1, 5),
-		RetryWait:     2 * time.Second,
+		Limiter: rate.NewLimiter(1, 5),
+		sdk:     openrouter.New(append(defaults, opts...)...),
 	}
 }
 
@@ -57,202 +74,136 @@ func (e *StatusError) Error() string {
 	return msg
 }
 
-// Unknown stands in for a name the API left out.
-const Unknown = "unknown"
-
-// ActivityItem is one checked row, with the fallbacks applied.
-type ActivityItem struct {
-	WorkspaceID, ProviderName, EndpointID string
-	Model, ModelPermaslug                 string
-	Usage, BYOKUsage                      float64 // USD
-	PromptTokens, CompletionTokens        int64
-}
-
-// activityRow is the wire format. The pointers tell a missing number from a zero.
-type activityRow struct {
-	Date             string   `json:"date"`
-	WorkspaceID      string   `json:"workspace_id"`
-	ProviderName     string   `json:"provider_name"`
-	EndpointID       string   `json:"endpoint_id"`
-	Model            string   `json:"model"`
-	ModelPermaslug   string   `json:"model_permaslug"`
-	Usage            *float64 `json:"usage"`
-	BYOKUsage        *float64 `json:"byok_usage_inference"`
-	PromptTokens     *int64   `json:"prompt_tokens"`
-	CompletionTokens *int64   `json:"completion_tokens"`
-}
-
 // GetActivity returns the rows of one UTC day, split by workspace. It returns
 // an error rather than part of a day or a day it cannot trust.
-func (c *Client) GetActivity(ctx context.Context, day time.Time) ([]ActivityItem, error) {
+func (c *Client) GetActivity(ctx context.Context, day time.Time) ([]components.ActivityItem, error) {
 	date := day.Format(time.DateOnly)
 
-	body, err := c.get(ctx, date)
+	rows, err := c.fetch(ctx, date)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", date, err)
 	}
-	rows, err := decodeRows(body)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", date, err)
-	}
-	items, incomplete, err := parseRows(day, rows)
-	if err != nil {
-		return nil, err
-	}
-	if incomplete > 0 {
-		log.Warnf("openrouter %s: %d of %d rows lack a name, token count or BYOK value", date, incomplete, len(items))
-	}
-	return items, nil
+	return rows, nil
 }
 
-// get requests one day, retrying failures that may pass on their own.
-func (c *Client) get(ctx context.Context, date string) ([]byte, error) {
-	url := c.BaseURL + "/activity?date=" + date + "&group_by=workspace"
-	wait := c.RetryWait
-
-	for attempt := 1; ; attempt++ {
-		if err := c.Limiter.Wait(ctx); err != nil {
-			return nil, fmt.Errorf("waiting for the rate limiter: %w", err)
-		}
-		body, err := c.send(ctx, url)
-		if err == nil || attempt == maxAttempts || !retryable(err) {
-			return body, err
-		}
-		log.Warnf("openrouter %s: %v, retrying in %s", date, err, wait)
-		select {
-		case <-ctx.Done():
-			return nil, fmt.Errorf("waiting to retry after %v: %w", err, ctx.Err())
-		case <-time.After(wait):
-		}
-		wait *= 2
+func (c *Client) fetch(ctx context.Context, date string) ([]components.ActivityItem, error) {
+	if err := c.Limiter.Wait(ctx); err != nil {
+		return nil, fmt.Errorf("waiting for the rate limiter: %w", err)
 	}
-}
-
-func (c *Client) send(ctx context.Context, url string) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	groupBy := operations.GroupByWorkspace
+	resp, err := c.sdk.Analytics.GetUserActivity(ctx, &date, nil, nil, &groupBy, nil)
 	if err != nil {
-		return nil, err
+		return nil, cleanError(err)
 	}
-	req.Header.Set("Authorization", "Bearer "+c.ManagementKey)
 
-	resp, err := c.HTTPClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	body, err := io.ReadAll(resp.Body)
-	// The status counts even if the body was cut short: a 403 must not be retried.
-	if resp.StatusCode != http.StatusOK {
-		return nil, newStatusError(resp.StatusCode, body)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("reading response: %w", err)
-	}
-	return body, nil
-}
-
-// retryable accepts transport errors, 429 and 5xx.
-func retryable(err error) bool {
-	var status *StatusError
-	if !errors.As(err, &status) {
-		return true
-	}
-	return status.Code == http.StatusTooManyRequests || status.Code >= http.StatusInternalServerError
-}
-
-// newStatusError keeps only the API's message. The rest of the body can name the user.
-func newStatusError(code int, body []byte) *StatusError {
-	var payload struct {
-		Error struct {
-			Message string `json:"message"`
-		} `json:"error"`
-	}
-	_ = json.Unmarshal(body, &payload) // without a message, the code has to do
-
-	// Cut by runes: protobuf rejects a whole reply over half a character.
-	message := []rune(payload.Error.Message)
-	if len(message) > maxMessageRunes {
-		message = message[:maxMessageRunes]
-	}
-	return &StatusError{Code: code, Message: string(message)}
-}
-
-func decodeRows(body []byte) ([]activityRow, error) {
-	var payload struct {
-		Data []activityRow `json:"data"`
-	}
-	if err := json.Unmarshal(body, &payload); err != nil {
-		// The decoder's own message can quote an amount, so name only the field.
-		var typeErr *json.UnmarshalTypeError
-		if errors.As(err, &typeErr) {
-			return nil, fmt.Errorf("unexpected JSON type in field %q", typeErr.Field)
-		}
-		return nil, fmt.Errorf("decoding response: %w", err)
-	}
 	// An empty array is a day without usage; no array at all is a changed API.
-	if payload.Data == nil {
+	if resp.Data == nil {
 		return nil, errors.New(`response has no "data" array`)
 	}
-	return payload.Data, nil
-}
-
-// parseRows checks one day's rows and applies the fallbacks. incomplete counts the
-// rows that needed at least one.
-func parseRows(day time.Time, rows []activityRow) (items []ActivityItem, incomplete int, err error) {
-	date := day.Format(time.DateOnly)
-	items = make([]ActivityItem, 0, len(rows))
-
-	for _, row := range rows {
+	for _, row := range resp.Data {
 		switch {
 		case !strings.HasPrefix(row.Date, date):
-			return nil, 0, fmt.Errorf(`%s: a row has another day in "date"`, date)
-		case row.Usage == nil:
-			return nil, 0, fmt.Errorf(`%s: a row has no "usage"`, date)
-		case *row.Usage < 0:
-			return nil, 0, fmt.Errorf(`%s: a row has a negative "usage"`, date)
+			return nil, errors.New(`a row has another day in "date"`)
+		case row.Usage < 0:
+			return nil, errors.New(`a row has a negative "usage"`)
 		}
-
-		item, complete := row.item()
-		if !complete {
-			incomplete++
-		}
-		items = append(items, item)
 	}
-	return items, incomplete, nil
+	return resp.Data, nil
 }
 
-// item applies the fallbacks. complete is false if the row needed any of them.
-// The caller has checked that Usage is set.
-func (r activityRow) item() (item ActivityItem, complete bool) {
-	complete = true
-	name := func(value, fallback string) string {
-		if value == "" {
-			complete = false
-			return fallback
+// httpClient checks replies before the SDK sees them: the SDK does not retry a
+// 429 or a body cut short, and it reads a row without "usage" as $0.
+type httpClient struct{ *http.Client }
+
+func (c httpClient) Do(req *http.Request) (*http.Response, error) {
+	resp, err := c.Client.Do(req)
+	if err != nil {
+		// The SDK would not retry every transport error, a refused connection for one.
+		var transport *url.Error
+		if errors.As(err, &transport) {
+			transport.Err = temporary{transport.Err}
 		}
-		return value
+		return nil, err
 	}
 
-	permaslug := name(r.ModelPermaslug, Unknown)
-	item = ActivityItem{
-		WorkspaceID:      name(r.WorkspaceID, Unknown),
-		ProviderName:     name(r.ProviderName, Unknown),
-		EndpointID:       name(r.EndpointID, Unknown),
-		Model:            name(r.Model, permaslug),
-		ModelPermaslug:   permaslug,
-		Usage:            *r.Usage,
-		BYOKUsage:        orZero(r.BYOKUsage, &complete),
-		PromptTokens:     orZero(r.PromptTokens, &complete),
-		CompletionTokens: orZero(r.CompletionTokens, &complete),
+	body, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	resp.Body = io.NopCloser(bytes.NewReader(body))
+
+	switch {
+	case resp.StatusCode == http.StatusTooManyRequests:
+		return nil, retryable(req, &StatusError{Code: resp.StatusCode})
+	case resp.StatusCode != http.StatusOK:
+		// The status counts even if the body was cut short: a 403 must not be retried.
+		return resp, nil
+	case err != nil:
+		return nil, retryable(req, fmt.Errorf("reading response: %w", err))
 	}
-	return item, complete
+
+	// A map matches "usage" exactly, as the SDK does. Invalid JSON is left to the SDK.
+	var payload struct {
+		Data []map[string]*json.RawMessage `json:"data"`
+	}
+	noUsage := func(row map[string]*json.RawMessage) bool { return row["usage"] == nil }
+	if json.Unmarshal(body, &payload) == nil && slices.ContainsFunc(payload.Data, noUsage) {
+		return nil, errors.New(`a row has no "usage"`)
+	}
+	return resp, nil
 }
 
-func orZero[T float64 | int64](value *T, complete *bool) T {
-	if value == nil {
-		*complete = false
-		return 0
+// temporary marks an error the SDK should retry. It looks for a url.Error that
+// says it is Temporary.
+type temporary struct{ error }
+
+func (temporary) Temporary() bool { return true }
+
+func (t temporary) Unwrap() error { return t.error }
+
+func retryable(req *http.Request, err error) error {
+	return &url.Error{Op: "Get", URL: req.URL.String(), Err: temporary{err}}
+}
+
+// cleanError keeps only the status and the API's message. SDK errors quote the
+// whole reply, which can name the user, and decode errors can quote an amount.
+func cleanError(err error) error {
+	var (
+		badRequest   *sdkerrors.BadRequestResponseError
+		unauthorized *sdkerrors.UnauthorizedResponseError
+		forbidden    *sdkerrors.ForbiddenResponseError
+		notFound     *sdkerrors.NotFoundResponseError
+		internal     *sdkerrors.InternalServerResponseError
+		other        *sdkerrors.APIError
+		invalid      *sdkerrors.ResponseValidationError
+		wrongType    *json.UnmarshalTypeError
+	)
+	switch {
+	case errors.As(err, &badRequest):
+		return newStatusError(http.StatusBadRequest, badRequest.Error_.Message)
+	case errors.As(err, &unauthorized):
+		return newStatusError(http.StatusUnauthorized, unauthorized.Error_.Message)
+	case errors.As(err, &forbidden):
+		return newStatusError(http.StatusForbidden, forbidden.Error_.Message)
+	case errors.As(err, &notFound):
+		return newStatusError(http.StatusNotFound, notFound.Error_.Message)
+	case errors.As(err, &internal):
+		return newStatusError(http.StatusInternalServerError, internal.Error_.Message)
+	case errors.As(err, &other) && other.StatusCode == http.StatusOK:
+		return errors.New("the reply is not JSON")
+	case errors.As(err, &other):
+		return newStatusError(other.StatusCode, "")
+	// Before wrongType: an error body of another shape wraps one too.
+	case errors.As(err, &invalid):
+		return newStatusError(invalid.StatusCode, "")
+	case errors.As(err, &wrongType):
+		return errors.New("a field has an unexpected JSON type")
 	}
-	return *value
+	return err
+}
+
+func newStatusError(code int, message string) *StatusError {
+	// Cut by runes: protobuf rejects a whole reply over half a character.
+	if runes := []rune(message); len(runes) > maxMessageRunes {
+		message = string(runes[:maxMessageRunes])
+	}
+	return &StatusError{Code: code, Message: message}
 }
