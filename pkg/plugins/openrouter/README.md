@@ -49,14 +49,19 @@ If you already use other plugins, list them all under `install.plugins` and put 
 `<plugin>_config.json` in the same Secret. The chart takes either `existingSecret` or `configs`, not
 both. To move from `configs`, save each plugin's settings as `<plugin>_config.json`, add
 `--from-file=<plugin>_config.json` for each one when you create the Secret, and delete `configs` from
-your values.
+your values. Then delete the files, because they hold credentials.
 
 **4. Check that it works.** Open **External Costs** in the OpenCost UI and choose "Last 7 days", or
 ask the API:
 
 ```sh
 kubectl port-forward --namespace opencost deployment/opencost 9003
-curl 'http://localhost:9003/customCost/total?window=7d&aggregate=domain'   # in a second terminal
+```
+
+Then, in a second terminal:
+
+```sh
+curl 'http://localhost:9003/customCost/total?window=7d&aggregate=domain'
 ```
 
 The answer has an `openrouter` entry if you spent credits in that time. Spend from today appears after
@@ -128,8 +133,9 @@ bill or plugin already reports it. For each day that has some, the plugin logs t
   it started.
 - If OpenRouter was unreachable when OpenCost started, days older than a week
   (`CUSTOM_COST_QUERY_WINDOW_DAYS`, 7 by default) stay missing until OpenCost restarts. The log shows
-  one error per missing day. The retries can also hold up the other plugins for about 10 minutes at
-  that start, because OpenCost calls plugins one after another.
+  one error per missing day. The retries can also hold up the other plugins at that start, for
+  about 5 minutes with the chart's 15 days or 10 with 30, because OpenCost calls plugins one after
+  another.
 - The oldest day, 30 days ago, is left out without an error if OpenRouter no longer has it.
 - Costs are credits spent. Anything OpenRouter charges outside the `usage` field is not included.
 - Tokens are prompt plus completion tokens. Reasoning tokens are not added to them. Usage that costs
@@ -149,17 +155,21 @@ Run the unit tests from the repo root. They need no key and no network:
 ```
 
 Run the integration test against your own account. It needs some paid usage in the last 7 full UTC
-days. When it passes, the only amount it can print is your BYOK spend:
+days. When it passes, the only amount it can print is your BYOK spend. The temp folder is there because
+the test can leave your key in it:
 
 ```sh
 go work init ./pkg/common ./pkg/test ./pkg/plugins/openrouter
 (
-  export TMPDIR="$(mktemp -d)"; trap 'rm -rf "$TMPDIR"' EXIT INT TERM   # the test can leave the key there
+  export TMPDIR="$(mktemp -d)"; trap 'rm -rf "$TMPDIR"' EXIT INT TERM
   printf 'Management key: '; read -rs KEY; echo
   export OPENROUTER_CONFIG="{\"openrouter_management_key\": \"$KEY\"}"
   go run pkg/test/pkg/executor/main/main.go --plugins=openrouter
 )
 ```
+
+If you stop the test with Ctrl-C, run `pkill -f openrouter_config.json` too, because the plugin can keep
+running for a few minutes.
 
 Delete `go.work` and `go.work.sum` when you are done. While they are there, the other plugins' unit
 tests fail.
