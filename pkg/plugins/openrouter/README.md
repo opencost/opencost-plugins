@@ -6,7 +6,8 @@ upstream provider. It reads `GET /api/v1/activity`.
 ## Set up with Helm
 
 You need a release of this repo newer than v0.0.16, which is the last one without this plugin, and
-version 2.5.18 or later of the OpenCost chart. Older charts ignore these settings.
+version 2.5.18 or later of the OpenCost chart. Older charts ignore these settings. The commands assume
+that OpenCost is already installed, with `opencost` as both the release name and the namespace.
 
 **1. Create an OpenRouter key that can only read activity.**
 
@@ -15,17 +16,22 @@ version 2.5.18 or later of the OpenCost chart. Older charts ignore these setting
 - Under **Access level**, choose **Custom** and set **Activity** to **Read Only**.
 - Create the key and copy it. OpenRouter shows it only once.
 
-An ordinary OpenRouter API key does not work. A key made inside a workspace works, but reports only
-that workspace.
+An ordinary OpenRouter API key does not work. In an organization, only an admin can create a key for
+all of it. A key made inside a workspace reports only that workspace.
 
-**2. Save the key as a Kubernetes Secret.** This asks for the key without showing it.
+**2. Save the key in a Kubernetes Secret.** Create the Secret, unless you already have one for plugins:
+
+```sh
+kubectl create secret generic opencost-plugins --namespace opencost
+```
+
+Then add the key. This asks for it without showing it, and leaves other plugins' settings alone:
 
 ```sh
 (
   printf 'Management key: '; read -rs KEY; echo
-  printf '{"openrouter_management_key": "%s"}' "$KEY" |
-    kubectl create secret generic opencost-plugins --namespace opencost \
-      --from-file=openrouter_config.json=/dev/stdin
+  printf '{"stringData":{"openrouter_config.json":"{\\"openrouter_management_key\\": \\"%s\\"}"}}' "$KEY" |
+    kubectl patch secret opencost-plugins --namespace opencost --type merge --patch-file /dev/stdin
 )
 ```
 
@@ -51,7 +57,17 @@ kubectl port-forward --namespace opencost deployment/opencost 9003
 curl 'http://localhost:9003/customCost/total?window=7d&aggregate=domain'   # in a second terminal
 ```
 
-The answer has an `openrouter` entry if you spent credits in that time.
+The answer has an `openrouter` entry if you spent credits in that time. Spend from today appears after
+the UTC day ends.
+
+The chart keeps 15 days of daily costs. To load all 30 that OpenRouter has, also add:
+
+```yaml
+opencost:
+  exporter:
+    extraEnv:
+      CUSTOM_COST_RESOLUTION_1D_RETENTION: "30"
+```
 
 ## Set up without Helm
 
@@ -79,19 +95,18 @@ kubectl logs --namespace opencost deployment/opencost -c opencost | grep openrou
 
 | What you see | What to do |
 |---|---|
-| The pod stays in `Init` and OpenCost does not start | The release has no OpenRouter plugin. Use a newer one. |
-| `status 401` | The key expired or was deleted. Replace it as below. |
-| `status 403` | The key cannot read activity. Create one as in step 1. |
+| The pod stays in `Init` and OpenCost does not start | Run `kubectl describe pod`. Either the Secret is missing or in another namespace, or the plugin release is too old. |
+| `status 401` or `status 403` | The key expired, was deleted, is an ordinary API key or cannot read activity. Create one as in step 1 and replace it as below. |
 | No costs for "Today" or "Last 24h" | Use "Last 7 days". Only finished UTC days have costs. |
 | Totals differ from OpenRouter's Activity page | The page groups days by your browser's time zone. Set the browser to UTC to compare, for example under Sensors in Chrome DevTools. |
 
-To replace the key, delete the Secret, repeat step 2 and restart OpenCost with
-`kubectl rollout restart --namespace opencost deployment/opencost`. The restart also fetches the last
-30 days again, which fills any gap.
+To replace the key, run the second command of step 2 again and restart OpenCost with
+`kubectl rollout restart --namespace opencost deployment/opencost`. The restart also loads the past
+days again, which fills any gap.
 
 ## What you can group by
 
-| Question | Where |
+| Question | Breakdown in the UI |
 |---|---|
 | OpenRouter against other tools | Domain |
 | Spend per workspace | Account Name (shows the workspace ID) |
@@ -106,7 +121,7 @@ bill or plugin already reports it. For each day that has some, the plugin logs t
 
 ## Limits
 
-- Daily costs only, for completed UTC days, in the last 30 days.
+- Daily costs only, for completed UTC days, in the last 30 days at most.
 - Yesterday can take up to a day to appear, because OpenCost reads again every 24 hours from the time
   it started.
 - If OpenRouter was unreachable when OpenCost started, days older than a week
@@ -135,8 +150,9 @@ Run the integration test against your own account. It needs some paid usage in t
 days. When it passes, the only amount it can print is your BYOK spend:
 
 ```sh
-just init-workspace   # once; creates go.work, which should not be committed
+go work init ./pkg/common ./pkg/test ./pkg/plugins/openrouter   # once; do not commit go.work
 (
+  export TMPDIR="$(mktemp -d)"; trap 'rm -rf "$TMPDIR"' EXIT   # the test can leave the key there
   printf 'Management key: '; read -rs KEY; echo
   export OPENROUTER_CONFIG="{\"openrouter_management_key\": \"$KEY\"}"
   go run pkg/test/pkg/executor/main/main.go --plugins=openrouter
