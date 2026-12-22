@@ -6,40 +6,48 @@ on:
   issues:
     types: [opened, reopened, closed]
 
+permissions:
+  issues: write
+  pull-requests: write
+
+# "Close with comment" sends two events at once. Handling them one at a time
+# means the close normally comes last and clears the label.
+concurrency:
+  group: needs-follow-up-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
 jobs:
   set-follow-up-label:
     runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      ISSUE_NUMBER: ${{ github.event.issue.number }}
     steps:
-      - name: Check comment actor org membership
-        id: response
+      # Ask for the actor's role, because the workflow token cannot see private
+      # org members. "triage" is also true for every role above it.
+      # Closing skips this, so that cleanup never depends on the lookup.
+      - name: Check whether the actor is a maintainer
+        id: actor
+        if: github.event.action != 'closed'
+        env:
+          ACTOR: ${{ github.actor }}
         run: |
-          echo "::set-output name=MEMBER_RESPONSE::$(curl -I -H 'Accept: application/vnd.github+json' -H 'Authorization: token ${{ github.token }}' 'https://api.github.com/orgs/kubecost/members/${{ github.actor }}')"
+          triage=$(gh api "repos/$REPO/collaborators/$ACTOR/permission" --jq .user.permissions.triage)
+          echo "maintainer=$triage" >> "$GITHUB_OUTPUT"
 
-      - name: "Check for non-4XX response"
-        id: membership
+      - name: Add needs-follow-up if opened, reopened or commented on by anyone else
+        if: github.event.action != 'closed' && steps.actor.outputs.maintainer != 'true'
+        run: gh api --method POST "repos/$REPO/issues/$ISSUE_NUMBER/labels" -f 'labels[]=needs-follow-up'
+
+      # Removal is always tried, because the labels in the event payload can be
+      # out of date. A 404 means the label is already gone.
+      - name: Remove needs-follow-up if closed or commented on by a maintainer
+        if: >-
+          github.event.action == 'closed' ||
+          (github.event_name == 'issue_comment' && steps.actor.outputs.maintainer == 'true')
         run: |
-          echo '${{ steps.response.outputs.MEMBER_RESPONSE }}' && echo "::set-output name=IS_MEMBER::$(grep 'HTTP/2 [2]' <<< '${{ steps.response.outputs.MEMBER_RESPONSE }}')"
-
-      - name: Apply needs-follow-up label if this is a new or reopened issue by user not in the org
-        if: ${{ steps.membership.outputs.IS_MEMBER == '' && github.event_name == 'issues' && (github.event.action == 'opened' || github.event.action == 'reopened') }}
-        uses: actions-ecosystem/action-add-labels@v1
-        with:
-          labels: needs-follow-up
-
-      - name: Apply needs-follow-up label if comment by a user not in the org
-        if: ${{ steps.membership.outputs.IS_MEMBER == '' && github.event_name == 'issue_comment' }}
-        uses: actions-ecosystem/action-add-labels@v1
-        with:
-          labels: needs-follow-up
-
-      - name: Remove needs-follow-up label if the issue has been closed
-        if: ${{ github.event_name == 'issues' && github.event.action == 'closed' }}
-        uses: actions-ecosystem/action-remove-labels@v1
-        with:
-          labels: needs-follow-up
-
-      - name: Remove needs-follow-up label if comment by a user in the org
-        if: ${{ steps.membership.outputs.IS_MEMBER != '' && github.event_name == 'issue_comment' }}
-        uses: actions-ecosystem/action-remove-labels@v1
-        with:
-          labels: needs-follow-up
+          if ! out=$(gh api --method DELETE "repos/$REPO/issues/$ISSUE_NUMBER/labels/needs-follow-up" 2>&1); then
+            echo "$out"
+            [[ "$out" == *"(HTTP 404)"* ]]
+          fi
