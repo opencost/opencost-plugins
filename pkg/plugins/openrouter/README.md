@@ -47,7 +47,9 @@ plugins:
 
 If you already use other plugins, list them all under `install.plugins` and put each one's
 `<plugin>_config.json` in the same Secret. The chart takes either `existingSecret` or `configs`, not
-both.
+both. To move from `configs`, save each plugin's settings as `<plugin>_config.json`, add
+`--from-file=<plugin>_config.json` for each one when you create the Secret, and delete `configs` from
+your values.
 
 **4. Check that it works.** Open **External Costs** in the OpenCost UI and choose "Last 7 days", or
 ask the API:
@@ -95,7 +97,7 @@ kubectl logs --namespace opencost deployment/opencost -c opencost | grep openrou
 
 | What you see | What to do |
 |---|---|
-| The pod stays in `Init` and OpenCost does not start | Run `kubectl describe pod`. Either the Secret is missing or in another namespace, or the plugin release is too old. |
+| The pod stays in `Init` and OpenCost does not start | Run `kubectl describe pod --namespace opencost`. Either the Secret is missing or in another namespace, or the plugin release is too old. |
 | `status 401` or `status 403` | The key expired, was deleted, is an ordinary API key or cannot read activity. Create one as in step 1 and replace it as below. |
 | No costs for "Today" or "Last 24h" | Use "Last 7 days". Only finished UTC days have costs. |
 | Totals differ from OpenRouter's Activity page | The page groups days by your browser's time zone. Set the browser to UTC to compare, for example under Sensors in Chrome DevTools. |
@@ -150,14 +152,17 @@ Run the integration test against your own account. It needs some paid usage in t
 days. When it passes, the only amount it can print is your BYOK spend:
 
 ```sh
-go work init ./pkg/common ./pkg/test ./pkg/plugins/openrouter   # once; do not commit go.work
+go work init ./pkg/common ./pkg/test ./pkg/plugins/openrouter
 (
-  export TMPDIR="$(mktemp -d)"; trap 'rm -rf "$TMPDIR"' EXIT   # the test can leave the key there
+  export TMPDIR="$(mktemp -d)"; trap 'rm -rf "$TMPDIR"' EXIT INT TERM   # the test can leave the key there
   printf 'Management key: '; read -rs KEY; echo
   export OPENROUTER_CONFIG="{\"openrouter_management_key\": \"$KEY\"}"
   go run pkg/test/pkg/executor/main/main.go --plugins=openrouter
 )
 ```
+
+Delete `go.work` and `go.work.sum` when you are done. While they are there, the other plugins' unit
+tests fail.
 
 ## For maintainers: the integration test account
 
@@ -172,5 +177,6 @@ contributor.
    `{"openrouter_management_key": "..."}`.
 5. If `run-integration-tests.yaml` lists its secrets by name, add
    `OPENROUTER_CONFIG: ${{ secrets.OPENROUTER_CONFIG }}` to the test step.
-6. Check the next run. The test runs every day and after each merge to `main`. When the key expires,
+6. Switch the "Run Integration Tests" workflow on if GitHub has disabled it for inactivity, then
+   check the next run. The test runs every day and after each merge to `main`. When the key expires,
    repeat steps 2 and 4.
