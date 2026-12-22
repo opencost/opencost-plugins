@@ -59,7 +59,7 @@ jobs:
         with:
           name: oc-code-coverage
           path: |
-           *.out
+           pkg/**/coverage.out
            pr_num.txt
            base.txt
            head.txt
