@@ -35,6 +35,7 @@ At the most basic level, all a plugin needs to do is gather cost data given a ti
         - Highly recommended, this will contain tests to validate the functionality of the plugin.
 - Initialize the subproject:
     - Within `<<repo>/pkg/plugins/<plugin>/`, run `go mod init github.com/opencost/opencost-plugins/pkg/plugins/<plugin>` and `go get github.com/hashicorp/go-plugin`.
+- Add the plugin to the `manifest` file: from the repo root, run `./tools/check-manifest --write` and commit the result.
 
 ## Design the configuration
 

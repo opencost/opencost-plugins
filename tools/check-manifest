@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Checks that manifest names exactly the plugins under pkg/plugins, in any order.
+# With --write, regenerates manifest instead. Run from the repo root.
+
+usage() {
+    echo "usage: $0 [--write]" >&2
+    exit 2
+}
+
+# A plugin is a directory directly under pkg/plugins that holds a go.mod.
+plugin_names() {
+    for gomod in pkg/plugins/*/go.mod; do
+        [ -f "$gomod" ] || continue
+        # errexit is off inside $(...), so a failure has to exit by hand.
+        basename "${gomod%/go.mod}" || exit 1
+    done | LC_ALL=C sort
+}
+
+# Sorted but not deduplicated, so a repeated name shows up in the diff.
+manifest_names() {
+    tr -d '\r' < manifest | sed -e '/^[[:space:]]*#/d' -e 's/[[:space:]]*$//' -e '/^$/d' | LC_ALL=C sort
+}
+
+# Prints a captured list, and nothing at all for an empty one.
+lines() {
+    [ -z "$1" ] || printf '%s\n' "$1"
+}
+
+expected_manifest() {
+    echo '# this manifest contains the name of every currently implemented plugin. it can be pulled via https://github.com/opencost/opencost-plugins/raw/main/manifest to get an up to date list of current plugins.'
+    echo
+    lines "$plugins"
+}
+
+case "$#:${1-}" in
+    0:) mode='check' ;;
+    1:--write) mode='write' ;;
+    *) usage ;;
+esac
+
+# Without this, --write outside the repo root would create an empty manifest there.
+if [ ! -d pkg/plugins ]; then
+    echo "pkg/plugins not found: run from the repo root" >&2
+    exit 1
+fi
+
+# Lists are captured first so set -e sees a failure, which <(...) would hide.
+plugins=$(plugin_names)
+
+if [ "$mode" = write ]; then
+    expected_manifest > manifest
+elif [ ! -f manifest ]; then
+    echo "::error::manifest not found: run ./tools/check-manifest --write and commit the result"
+    exit 1
+else
+    listed=$(manifest_names)
+    if ! diff -u -L manifest -L pkg/plugins <(lines "$listed") <(lines "$plugins"); then
+        echo "::error::manifest is out of date: run ./tools/check-manifest --write and commit the result"
+        exit 1
+    fi
+fi
