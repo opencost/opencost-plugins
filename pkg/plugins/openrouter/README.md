@@ -3,25 +3,91 @@
 Brings daily [OpenRouter](https://openrouter.ai) credit spend into OpenCost, by workspace, model and
 upstream provider. It reads `GET /api/v1/activity`.
 
-## Setup
+## Set up with Helm
 
-Create `openrouter_config.json`. The file name may contain only one underscore.
+You need a release of this repo newer than v0.0.16, which is the last one without this plugin, and
+version 2.5.18 or later of the OpenCost chart. Older charts ignore these settings.
 
-```json
-{"openrouter_management_key": "<your management key>", "log_level": "info"}
+**1. Create an OpenRouter key that can only read activity.**
+
+- Open [Management keys](https://openrouter.ai/settings/management-keys) and click **New key**.
+- Set a name and an expiration.
+- Under **Access level**, choose **Custom** and set **Activity** to **Read Only**.
+- Create the key and copy it. OpenRouter shows it only once.
+
+An ordinary OpenRouter API key does not work. A key made inside a workspace works, but reports only
+that workspace.
+
+**2. Save the key as a Kubernetes Secret.** This asks for the key without showing it.
+
+```sh
+(
+  printf 'Management key: '; read -rs KEY; echo
+  printf '{"openrouter_management_key": "%s"}' "$KEY" |
+    kubectl create secret generic opencost-plugins --namespace opencost \
+      --from-file=openrouter_config.json=/dev/stdin
+)
 ```
 
-- Put it in the plugin config directory, by default `/opt/opencost/plugin/config`.
-- Put the binary in the plugin executable directory, by default `/opt/opencost/plugin/bin`. It must
-  be named `openrouter.ocplugin.<os>.<arch>`, for example `openrouter.ocplugin.linux.amd64`.
-- Set `CUSTOM_COST_ENABLED=true` on OpenCost.
+**3. Add this to your OpenCost values file**, then run your usual `helm upgrade`.
 
-## The key
+```yaml
+plugins:
+  enabled: true
+  install:
+    plugins: [openrouter]
+  existingSecret: opencost-plugins
+```
 
-It must be a [management key](https://openrouter.ai/docs/guides/overview/auth/management-api-keys).
-An ordinary inference key gets a 403. A workspace-scoped key needs `activity:read`, sees only its own
-workspace and leaves out older activity that has no workspace. The config file holds the key, so
-store it as a Kubernetes Secret.
+If you already use other plugins, list them all under `install.plugins` and put each one's
+`<plugin>_config.json` in the same Secret. The chart takes either `existingSecret` or `configs`, not
+both.
+
+**4. Check that it works.** Open **External Costs** in the OpenCost UI and choose "Last 7 days", or
+ask the API:
+
+```sh
+kubectl port-forward --namespace opencost deployment/opencost 9003
+curl 'http://localhost:9003/customCost/total?window=7d&aggregate=domain'   # in a second terminal
+```
+
+The answer has an `openrouter` entry if you spent credits in that time.
+
+## Set up without Helm
+
+1. Create the key as above.
+2. Save this as `openrouter_config.json` in the plugin config directory, by default
+   `/opt/opencost/plugin/config`. Keep the name: OpenCost takes the plugin's name from it.
+
+   ```json
+   {"openrouter_management_key": "<your management key>", "log_level": "info"}
+   ```
+
+3. Download `openrouter.ocplugin.<os>.<arch>` from the
+   [releases](https://github.com/opencost/opencost-plugins/releases) and make it executable. Put it in
+   the plugin executable directory, by default `/opt/opencost/plugin/bin`.
+4. Set `CUSTOM_COST_ENABLED=true` and start OpenCost. `PLUGIN_CONFIG_DIR` and `PLUGIN_EXECUTABLE_DIR`
+   change the two directories.
+
+## If something is wrong
+
+Look in the log first:
+
+```sh
+kubectl logs --namespace opencost deployment/opencost -c opencost | grep openrouter
+```
+
+| What you see | What to do |
+|---|---|
+| The pod stays in `Init` and OpenCost does not start | The release has no OpenRouter plugin. Use a newer one. |
+| `status 401` | The key expired or was deleted. Replace it as below. |
+| `status 403` | The key cannot read activity. Create one as in step 1. |
+| No costs for "Today" or "Last 24h" | Use "Last 7 days". Only finished UTC days have costs. |
+| Totals differ from OpenRouter's Activity page | The page groups days by your browser's time zone. Set the browser to UTC to compare, for example under Sensors in Chrome DevTools. |
+
+To replace the key, delete the Secret, repeat step 2 and restart OpenCost with
+`kubectl rollout restart --namespace opencost deployment/opencost`. The restart also fetches the last
+30 days again, which fills any gap.
 
 ## What you can group by
 
@@ -41,9 +107,6 @@ bill or plugin already reports it. For each day that has some, the plugin logs t
 ## Limits
 
 - Daily costs only, for completed UTC days, in the last 30 days.
-- OpenRouter's Activity page groups days by your browser's time zone, so its daily totals can differ
-  from these. To compare them, set the browser to UTC, for example under Sensors in Chrome DevTools.
-- "Today" and "Last 24h" in the OpenCost UI can be empty. Use "Last 7 days".
 - Yesterday can take up to a day to appear, because OpenCost reads again every 24 hours from the time
   it started.
 - If OpenRouter was unreachable when OpenCost started, days older than a week
@@ -56,3 +119,42 @@ bill or plugin already reports it. For each day that has some, the plugin logs t
   no credits (free models, BYOK) is not shown at all, tokens included.
 - A day with data the plugin cannot trust, such as a negative cost, is logged as an error and left
   out rather than reported wrongly.
+
+## For developers
+
+`cmd/main` turns activity into OpenCost costs, `openrouterplugin` wraps OpenRouter's Go SDK, and
+`cmd/validator` checks the integration test's result.
+
+Run the unit tests from the repo root. They need no key and no network:
+
+```sh
+./tools/run-tests ./pkg/plugins/openrouter/go.mod
+```
+
+Run the integration test against your own account. It needs some paid usage in the last 7 full UTC
+days. When it passes, the only amount it can print is your BYOK spend:
+
+```sh
+just init-workspace   # once; creates go.work, which should not be committed
+(
+  printf 'Management key: '; read -rs KEY; echo
+  export OPENROUTER_CONFIG="{\"openrouter_management_key\": \"$KEY\"}"
+  go run pkg/test/pkg/executor/main/main.go --plugins=openrouter
+)
+```
+
+## For maintainers: the integration test account
+
+The scheduled integration test needs an OpenRouter account that belongs to the project, not to a
+contributor.
+
+1. Create the account and add a small amount of credit.
+2. Create a management key as in step 1 of the setup.
+3. Create an ordinary API key with a low credit limit, and use it for a small paid request at least
+   once a week. The test fails if the last 7 full UTC days cost nothing, and free models cost nothing.
+4. Add the management key to this repo as the Actions secret `OPENROUTER_CONFIG`, in this form:
+   `{"openrouter_management_key": "..."}`.
+5. If `run-integration-tests.yaml` lists its secrets by name, add
+   `OPENROUTER_CONFIG: ${{ secrets.OPENROUTER_CONFIG }}` to the test step.
+6. Check the next run. The test runs every day and after each merge to `main`. When the key expires,
+   repeat steps 2 and 4.
