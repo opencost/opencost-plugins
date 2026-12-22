@@ -1,12 +1,11 @@
 package harness
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path"
 	"strings"
-
-	"github.com/opencost/opencost/core/pkg/log"
 
 	"github.com/hashicorp/go-hclog"
 	"github.com/hashicorp/go-plugin"
@@ -17,7 +16,7 @@ import (
 // the test harness is designed to run plugins locally, and return the results
 // the harness expects to be given a path to a valid config, and a path to a plugin implementation
 // it does not run binaries, and instead uses go run
-func InvokePlugin(pathToConfig, pathToPluginSrc string, req *pb.CustomCostRequest) []*pb.CustomCostResponse {
+func InvokePlugin(pathToConfig, pathToPluginSrc string, req *pb.CustomCostRequest) ([]*pb.CustomCostResponse, error) {
 	filename := path.Base(pathToConfig)
 	pluginName := strings.Split(filename, "_")[0]
 	// Create an hclog.Logger
@@ -49,16 +48,16 @@ func InvokePlugin(pathToConfig, pathToPluginSrc string, req *pb.CustomCostReques
 	// Connect via RPC
 	rpcClient, err := client.Client()
 	if err != nil {
-		log.Fatalf(err.Error())
+		return nil, fmt.Errorf("error connecting to plugin %s: %w", pluginName, err)
 	}
 
 	// Request the plugin
 	raw, err := rpcClient.Dispense("CustomCostSource")
 	if err != nil {
-		log.Fatalf(err.Error())
+		return nil, fmt.Errorf("error dispensing plugin %s: %w", pluginName, err)
 	}
 
 	src := raw.(ocplugin.CustomCostSource)
 	resp := src.GetCustomCosts(req)
-	return resp
+	return resp, nil
 }
