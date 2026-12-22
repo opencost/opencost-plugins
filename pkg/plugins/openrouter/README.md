@@ -168,8 +168,8 @@ go work init ./pkg/common ./pkg/test ./pkg/plugins/openrouter
 )
 ```
 
-If you stop the test with Ctrl-C, run `pkill -f openrouter_config.json` too, because the plugin can keep
-running for a few minutes.
+If you stop the test with Ctrl-C, run `pkill -f openrouter_config.json` too. Otherwise the plugin keeps
+running, with your key in memory.
 
 Delete `go.work` and `go.work.sum` when you are done. While they are there, the other plugins' unit
 tests fail.
