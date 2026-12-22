@@ -1,5 +1,5 @@
-github.com/OpenRouterTeam/go-sdk v0.9.262 h1:K8rUpqy/9mVmvns2hqYgOjQ/8youyvRKX2XhXMyymHc=
-github.com/OpenRouterTeam/go-sdk v0.9.262/go.mod h1:4a0ze9dCIvO81DQGO5ZmCZsHLCmglMwwp8pZfKkEicE=
+github.com/OpenRouterTeam/go-sdk v0.9.263 h1:gJka+dq2aEKai60j2qgZ3CNTRBc9PXNWi+poIFhqZws=
+github.com/OpenRouterTeam/go-sdk v0.9.263/go.mod h1:4a0ze9dCIvO81DQGO5ZmCZsHLCmglMwwp8pZfKkEicE=
 github.com/bufbuild/protocompile v0.14.1 h1:iA73zAf/fyljNjQKwYzUHD6AD4R8KMasmwa/FBatYVw=
 github.com/bufbuild/protocompile v0.14.1/go.mod h1:ppVdAIhbr2H8asPk6k4pY7t9zB1OU5DoEw9xY/FUi1c=
 github.com/davecgh/go-spew v1.1.0/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=

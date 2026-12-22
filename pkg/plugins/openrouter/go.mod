@@ -7,7 +7,7 @@ toolchain go1.27.5
 replace github.com/opencost/opencost-plugins/pkg/common => ../../common
 
 require (
-	github.com/OpenRouterTeam/go-sdk v0.9.262
+	github.com/OpenRouterTeam/go-sdk v0.9.263
 	github.com/hashicorp/go-hclog v1.6.3
 	github.com/hashicorp/go-plugin v1.8.0
 	github.com/opencost/opencost-plugins/pkg/common v0.0.0-00010101000000-000000000000

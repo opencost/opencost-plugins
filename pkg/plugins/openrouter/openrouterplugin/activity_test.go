@@ -34,10 +34,6 @@ const (
 
 var testDay = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 
-type doFunc func(*http.Request) (*http.Response, error)
-
-func (f doFunc) Do(req *http.Request) (*http.Response, error) { return f(req) }
-
 type transportFunc func(*http.Request) (*http.Response, error)
 
 func (f transportFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
@@ -137,7 +133,9 @@ func checkNoSecrets(t *testing.T, err error) {
 
 func TestNewClient(t *testing.T) {
 	var requests atomic.Int32
-	c := NewClient("test-key", openrouter.WithClient(doFunc(func(req *http.Request) (*http.Response, error) {
+	// The default HTTP client stays in use, so its timeout and checks are covered too.
+	t.Cleanup(func() { defaultHTTPClient.Transport = nil })
+	defaultHTTPClient.Transport = transportFunc(func(req *http.Request) (*http.Response, error) {
 		const url = "https://openrouter.ai/api/v1/activity?date=2026-12-01&group_by=workspace"
 		if req.Method != http.MethodGet || req.URL.String() != url {
 			t.Errorf("request = %s %s", req.Method, req.URL)
@@ -145,11 +143,15 @@ func TestNewClient(t *testing.T) {
 		if got := req.Header.Get("Authorization"); got != "Bearer test-key" {
 			t.Errorf("Authorization = %q", got)
 		}
+		if deadline, ok := req.Context().Deadline(); !ok || time.Until(deadline) > 10*time.Second {
+			t.Errorf("deadline = %s, set: %t, want 10s at most", deadline, ok)
+		}
 		if requests.Add(1) == 1 {
-			return nil, retryable(req, errors.New("try again"))
+			return nil, errors.New("try again")
 		}
 		return okResponse(`{"data":[]}`), nil
-	})))
+	})
+	c := NewClient("test-key")
 
 	if c.Limiter.Limit() != 1 || c.Limiter.Burst() != 5 {
 		t.Errorf("Limiter = %v per second, burst %d", c.Limiter.Limit(), c.Limiter.Burst())
@@ -252,6 +254,7 @@ func TestGetActivityBadReply(t *testing.T) {
 		{"usage missing", jsonType, rowsBody(t, without("usage")), noUsage},
 		{"usage null", jsonType, rowsBody(t, edited("usage", nil)), noUsage},
 		{"usage renamed by case", jsonType, rowsBody(t, capitalised), noUsage},
+		{"another key that differs by case", jsonType, `{"data":[{"date":"2026-12-01"}],"Data":[]}`, noUsage},
 		{"one bad row among good ones", jsonType, rowsBody(t, exampleRow(), without("usage")), noUsage},
 		{"usage negative", jsonType, rowsBody(t, edited("usage", -98765.4321)), `negative "usage"`},
 		{"usage a string", jsonType, rowsBody(t, edited("usage", "98765.4321")), wrongType},

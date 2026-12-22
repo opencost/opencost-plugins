@@ -140,12 +140,13 @@ func (c httpClient) Do(req *http.Request) (*http.Response, error) {
 		return nil, retryable(req, fmt.Errorf("reading response: %w", err))
 	}
 
-	// A map matches "usage" exactly, as the SDK does. Invalid JSON is left to the SDK.
-	var payload struct {
-		Data []map[string]*json.RawMessage `json:"data"`
-	}
+	// Maps match names exactly, as the SDK does; a struct would also take "Data" or
+	// "Usage". JSON that does not fit is left to the SDK, which rejects it.
+	var payload map[string]json.RawMessage
+	var rows []map[string]*json.RawMessage
 	noUsage := func(row map[string]*json.RawMessage) bool { return row["usage"] == nil }
-	if json.Unmarshal(body, &payload) == nil && slices.ContainsFunc(payload.Data, noUsage) {
+	if json.Unmarshal(body, &payload) == nil && json.Unmarshal(payload["data"], &rows) == nil &&
+		slices.ContainsFunc(rows, noUsage) {
 		return nil, errors.New(`a row has no "usage"`)
 	}
 	return resp, nil

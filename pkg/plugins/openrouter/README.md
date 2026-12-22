@@ -48,7 +48,9 @@ bill or plugin already reports it. For each day that has some, the plugin logs t
   it started.
 - If OpenRouter was unreachable when OpenCost started, days older than a week
   (`CUSTOM_COST_QUERY_WINDOW_DAYS`, 7 by default) stay missing until OpenCost restarts. The log shows
-  one error per missing day.
+  one error per missing day. The retries can also hold up the other plugins for about 10 minutes at
+  that start, because OpenCost calls plugins one after another.
+- The oldest day, 30 days ago, is left out without an error if OpenRouter no longer has it.
 - Costs are credits spent. Anything OpenRouter charges outside the `usage` field is not included.
 - Tokens are prompt plus completion tokens. Reasoning tokens are not added to them. Usage that costs
   no credits (free models, BYOK) is not shown at all, tokens included.
