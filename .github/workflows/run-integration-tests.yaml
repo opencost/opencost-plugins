@@ -7,27 +7,33 @@ on:
     schedule:
         - cron: "0 5 * * *"
 
+permissions:
+  contents: read
+
 jobs:
   integration-test-runner:
     runs-on: ubuntu-latest
     steps:
-      - uses: oNaiPs/secrets-to-env-action@v1
-        with:
-          secrets: ${{ toJSON(secrets) }}
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           path: ./
           ref: main
+          persist-credentials: false
       - name: Install just
-        uses: extractions/setup-just@v2
+        uses: extractions/setup-just@dd310ad5a97d8e7b41793f8ef055398d51ad4de6 # v2.0.0
       - name: Install Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: "stable"
       - name: prep workspace
         run: |
             just init-workspace
       - name: run integration tests
+        # A new plugin needs its <PLUGIN>_CONFIG added here.
+        env:
+          DATADOG_CONFIG: ${{ secrets.DATADOG_CONFIG }}
+          MONGODB_ATLAS_CONFIG: ${{ secrets.MONGODB_ATLAS_CONFIG }}
+          OPENAI_CONFIG: ${{ secrets.OPENAI_CONFIG }}
         run: |
           just integration-test-all-plugins
 
@@ -36,10 +42,11 @@ jobs:
     needs: [integration-test-runner]
     runs-on: ubuntu-latest
     if: failure()
+    permissions: {}
     steps:
       - name: Slack notify
         id: slack
-        uses: slackapi/slack-github-action@v1
+        uses: slackapi/slack-github-action@fcfb566f8b0aab22203f066d80ca1d7e4b5d05b3 # v1.27.1
         with:
           payload: |
             {
@@ -52,10 +59,11 @@ jobs:
             needs: [integration-test-runner]
             runs-on: ubuntu-latest
             if: success()
+            permissions: {}
             steps:
               - name: Slack notify
                 id: slack
-                uses: slackapi/slack-github-action@v1
+                uses: slackapi/slack-github-action@fcfb566f8b0aab22203f066d80ca1d7e4b5d05b3 # v1.27.1
                 with:
                   payload: |
                             {
