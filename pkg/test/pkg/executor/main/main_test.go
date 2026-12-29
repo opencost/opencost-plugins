@@ -453,14 +453,14 @@ func TestExecute(t *testing.T) {
 	}
 }
 
-// No plugin starts here: "go run" fails because the source file does not exist.
-// The harness used to exit the whole process at this point.
+// No plugin starts here: the build fails because the source file does not exist.
+// The harness used to exit the whole process for a plugin that did not start.
 func TestInvokePluginReturnsError(t *testing.T) {
 	dir := t.TempDir()
 
 	resp, err := harness.InvokePlugin(filepath.Join(dir, "openai_config.json"), filepath.Join(dir, "missing.go"), &pb.CustomCostRequest{})
-	if err == nil || !strings.Contains(err.Error(), "error connecting to plugin openai") {
-		t.Errorf("error = %v, want a connection error naming the plugin", err)
+	if err == nil || !strings.Contains(err.Error(), "error building plugin openai") {
+		t.Errorf("error = %v, want a build error naming the plugin", err)
 	}
 	if resp != nil {
 		t.Errorf("response = %v, want nil", resp)
