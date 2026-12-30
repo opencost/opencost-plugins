@@ -1,6 +1,6 @@
 module github.com/opencost/opencost-plugins/pkg/test
 
-go 1.21.6
+go 1.27.3
 
 require (
 	github.com/hashicorp/go-hclog v1.6.2

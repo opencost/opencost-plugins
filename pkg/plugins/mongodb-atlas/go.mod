@@ -1,6 +1,6 @@
 module github.com/opencost/opencost-plugins/pkg/plugins/mongodb-atlas
 
-go 1.22.5
+go 1.27.3
 
 replace github.com/opencost/opencost-plugins/common => ../../common
 

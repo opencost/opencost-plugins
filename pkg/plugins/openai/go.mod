@@ -1,6 +1,6 @@
 module github.com/opencost/opencost-plugins/pkg/plugins/openai
 
-go 1.23
+go 1.27.3
 
 toolchain go1.23.1
 

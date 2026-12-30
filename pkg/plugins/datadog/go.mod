@@ -1,6 +1,6 @@
 module github.com/opencost/opencost-plugins/pkg/plugins/datadog
 
-go 1.22.2
+go 1.27.3
 
 replace github.com/opencost/opencost-plugins/pkg/common => ../../common
 
