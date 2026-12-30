@@ -291,9 +291,13 @@ func TestGetCosts(t *testing.T) {
 }
 
 func TestValidateRequest(t *testing.T) {
-	// Get current time and first day of the current month
-	now := time.Now()
-	currentMonthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location())
+	// Get current time and first day of the current month.
+	// validateRequest() anchors its month-start to UTC, so the test must use
+	// the same frame — with a local location the dates drift by the zone
+	// offset and the start-check fires on in-month requests (any TZ east of
+	// UTC+5).
+	now := time.Now().UTC()
+	currentMonthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
 
 	tests := []struct {
 		name           string
