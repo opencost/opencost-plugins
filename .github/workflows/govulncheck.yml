@@ -1,0 +1,44 @@
+name: Govulncheck
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  # Vulnerabilities are discovered in dependencies over time; a weekly scan
+  # surfaces them even when nothing in the repo changes.
+  schedule:
+    - cron: '23 5 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
+
+      - name: Install govulncheck
+        run: go install golang.org/x/vuln/cmd/govulncheck@latest
+
+      # Same discovery rule as the justfile: every directory with a go.mod is
+      # a module, so new plugins are covered without editing this workflow.
+      - name: Scan every module
+        shell: bash
+        run: |
+          set -euo pipefail
+          find ./pkg -type f -name "go.mod" -print0 |
+            xargs -0 -I{} dirname {} |
+            sort -u |
+            while read -r mod; do
+              echo "::group::govulncheck $mod"
+              govulncheck -show verbose "./$mod/..."
+              echo "::endgroup::"
+            done

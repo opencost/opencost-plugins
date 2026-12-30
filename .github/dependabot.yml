@@ -1,8 +1,25 @@
 version: 2
 updates:
-  # Dependencies listed in go.mod
+  # One entry per Go module — a bare "/" does nothing here because the repo
+  # root contains no go.mod; every module lives under pkg/.
   - package-ecosystem: "gomod"
-    directory: "/" # Location of package manifests
+    directory: "/pkg/common"
+    schedule:
+      interval: "weekly"
+  - package-ecosystem: "gomod"
+    directory: "/pkg/plugins/datadog"
+    schedule:
+      interval: "weekly"
+  - package-ecosystem: "gomod"
+    directory: "/pkg/plugins/mongodb-atlas"
+    schedule:
+      interval: "weekly"
+  - package-ecosystem: "gomod"
+    directory: "/pkg/plugins/openai"
+    schedule:
+      interval: "weekly"
+  - package-ecosystem: "gomod"
+    directory: "/pkg/test"
     schedule:
       interval: "weekly"
 
